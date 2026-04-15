@@ -244,6 +244,8 @@ void MqttManager::setCurrentSceneIndex(int index) {
 
 // --- 通讯层：接收消息并同步状态 ---
 void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicName &topic) {
+    qDebug() << "收到MQTT消息 - Topic:" << topic.name() << "Payload:" << message;
+    
     QStringList parts = topic.name().split("/");
     if (parts.size() < 3 || parts[0] != m_currentUser.userId) return;
 
@@ -408,6 +410,7 @@ void MqttManager::updateMqttSubscription() {
 
     QString sceneId = m_currentUser.scenes[m_currentUser.currentSceneIndex].sceneId;
     m_currentSubscription = QString("%1/%2/#").arg(m_currentUser.userId, sceneId); // [cite: 44]
+    qDebug() << "订阅Topic:" << m_currentSubscription;
     m_client->subscribe(m_currentSubscription);
 }
 

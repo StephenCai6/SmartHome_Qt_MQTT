@@ -40,14 +40,35 @@ class MqttSimulator:
                 except:
                     setting = {}
                 
+                # 转换数值类型
+                if "temp" in setting and isinstance(setting["temp"], str):
+                    setting["temp"] = int(setting["temp"])
+                if "brightness" in setting:
+                    setting["brightness"] = int(setting["brightness"])
+                    # 灯开着时亮度不能为0
+                    if setting["brightness"] == 0 and setting.get("power") == 1:
+                        setting["brightness"] = 25
+                if "position" in setting:
+                    setting["position"] = int(setting["position"])
+                if "power" in setting:
+                    setting["power"] = int(setting["power"])
+                if "fan" in setting:
+                    setting["fan"] = int(setting["fan"])
+                if "mode" in setting:
+                    setting["mode"] = int(setting["mode"])
+                if "currentPower" in setting:
+                    setting["currentPower"] = int(setting["currentPower"])
+                
                 device_key = f"{scene_id}/{device_id}"
                 self.devices[device_key] = {
-                    "device_id": device_id,
+                    "device_id": device_id,  # 完整ID，如 1001_living_ac01
                     "alias": alias,
                     "type": dev_type,
                     "scene_id": scene_id,
                     "state": setting
                 }
+                
+                print(f"加载设备: {alias} (ID: {device_id}, 类型: {dev_type}, 场景: {scene_id})")
                 
                 if dev_type == "Plug" and setting.get("power") == 1:
                     self.energy_accumulator[device_key] = setting.get("todayEnergy", 0.0)
@@ -60,13 +81,14 @@ class MqttSimulator:
     
     def load_default_devices(self):
         default_devices = [
-            {"device_id": "living_ac01", "type": "AC", "scene_id": "living", "state": {"power": 1, "temp": 26, "mode": 0, "fan": 0}},
-            {"device_id": "living_light01", "type": "Light", "scene_id": "living", "state": {"power": 1, "brightness": 80, "mode": 0}},
-            {"device_id": "living_curtain01", "type": "Curtain", "scene_id": "living", "state": {"power": 1, "position": 50}},
-            {"device_id": "bedroom_ac01", "type": "AC", "scene_id": "bedroom", "state": {"power": 1, "temp": 25, "mode": 1, "fan": 1}},
-            {"device_id": "bedroom_light01", "type": "Light", "scene_id": "bedroom", "state": {"power": 1, "brightness": 60, "mode": 2}},
-            {"device_id": "bedroom_curtain01", "type": "Curtain", "scene_id": "bedroom", "state": {"power": 1, "position": 80}},
-            {"device_id": "bedroom_socket01", "type": "Plug", "scene_id": "bedroom", "state": {"power": 1, "currentPower": 150, "todayEnergy": 0.0}},
+            {"device_id": "1001_living_ac01", "type": "AC", "scene_id": "1001_living", "state": {"power": 1, "temp": 26, "mode": 0, "fan": 0}},
+            {"device_id": "1001_living_light01", "type": "Light", "scene_id": "1001_living", "state": {"power": 1, "brightness": 80, "mode": 0}},
+            {"device_id": "1001_living_curtain01", "type": "Curtain", "scene_id": "1001_living", "state": {"power": 1, "position": 50}},
+            {"device_id": "1001_bedroom_ac01", "type": "AC", "scene_id": "1001_bedroom", "state": {"power": 1, "temp": 25, "mode": 1, "fan": 1}},
+            {"device_id": "1001_bedroom_light01", "type": "Light", "scene_id": "1001_bedroom", "state": {"power": 1, "brightness": 60, "mode": 2}},
+            {"device_id": "1001_bedroom_curtain01", "type": "Curtain", "scene_id": "1001_bedroom", "state": {"power": 1, "position": 80}},
+            {"device_id": "1001_bedroom_plug01", "type": "Plug", "scene_id": "1001_bedroom", "state": {"power": 1, "currentPower": 150, "todayEnergy": 0.0}},
+            {"device_id": "1001_living_plug01", "type": "Plug", "scene_id": "1001_living", "state": {"power": 0, "currentPower": 0, "todayEnergy": 0.0}},
         ]
         for dev in default_devices:
             key = f"{dev['scene_id']}/{dev['device_id']}"
@@ -116,12 +138,46 @@ class MqttSimulator:
         changes = {}
         
         for prop, config in props_config.items():
-            if prop not in state:
-                continue
-            
             prob = config.get("change_probability", 0.2)
             if random.random() > prob:
                 continue
+            
+            # power开关
+            if prop == "power":
+                new_power = 1 if state.get("power") == 0 else 0
+                changes["power"] = new_power
+                # 开机时亮度不能为0
+                if new_power == 1 and state.get("brightness", 0) == 0:
+                    changes["brightness"] = 25
+                # 关机时功率为0
+                if new_power == 0:
+                    changes["currentPower"] = 0
+                continue
+            
+            # 约束：设备关机时跳过状态变化
+            if state.get("power") == 0:
+                continue
+            
+            # 约束：灯开着时亮度不能为0（但可以是0作为档位）
+            if dev_type == "Light" and prop == "brightness":
+                current = state.get("brightness", 50)
+                levels = config.get("levels", [0, 25, 50, 75, 100])
+                idx = levels.index(current) if current in levels else 0
+                delta = random.choice([-1, -1, 0, 0, 1, 1])
+                new_idx = max(0, min(len(levels)-1, idx + delta))
+                new_brightness = levels[new_idx]
+                if new_brightness != current:
+                    changes["brightness"] = new_brightness
+                continue
+            
+            # 约束：空调mode=auto时不能调温度和风速，mode=dry时不能调温度
+            if dev_type == "AC":
+                current_mode = state.get("mode", 0)
+                if current_mode == 3:  # auto模式
+                    continue  # 不改变任何属性
+                if current_mode == 2:  # dry模式
+                    if prop == "temp":
+                        continue  # 不改变温度
             
             if prop == "temp":
                 current = state.get("temp", 26)
@@ -131,8 +187,12 @@ class MqttSimulator:
                     changes["temp"] = new_temp
             
             elif prop == "fan":
-                fan_values = config.get("values", ["low", "mid", "high", "auto"])
+                fan_values = config.get("values", [0, 1, 2, 3])
                 changes["fan"] = random.choice(fan_values)
+            
+            elif prop == "mode":
+                mode_values = config.get("values", [0, 1, 2, 3])
+                changes["mode"] = random.choice(mode_values)
             
             elif prop == "brightness":
                 current = state.get("brightness", 50)
@@ -177,15 +237,13 @@ class MqttSimulator:
         user_id = self.user_config["userId"]
         
         for scene in self.user_config["scenes"]:
-            scene_id = scene["sceneId"]
-            
-            prefix = f"{user_id}/{scene_id}"
+            scene_id = scene["sceneId"]  # 完整ID，如 "1001_living"
             
             for device_key, device in self.devices.items():
                 if not device_key.startswith(scene_id):
                     continue
                 
-                device_id = device["device_id"]
+                device_id = device["device_id"]  # 完整ID，如 "1001_living_light01"
                 
                 changes = self.generate_random_change(device_key, device)
                 
@@ -203,9 +261,10 @@ class MqttSimulator:
                     all_changes.update(energy_change)
                 
                 if all_changes:
-                    topic = f"{prefix}/{device_id}/status"
+                    topic = f"{user_id}/{scene_id}/{device_id}/status"
+                    print(f"发布 -> Topic: {topic}, Payload: {all_changes}")
                     if self.publish(topic, all_changes):
-                        print(f"[{datetime.now().strftime('%H:%M:%S')}] {device['alias']}: {all_changes}")
+                        print(f"  ✓ 发送成功: {device['alias']}")
     
     def run(self):
         self.connect()
