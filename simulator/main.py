@@ -200,16 +200,13 @@ class MqttSimulator:
                     changes["brightness"] = new_brightness
                 continue
             
-            # 约束：空调mode切换后，auto(3)不能调温度和风速，dry(2)不能调温度
-            current_mode = state.get("mode", 0)
-            next_mode = changes.get("mode", current_mode)
-            
+            # 约束：空调mode=auto(3)不能调温度和风速，mode=dry(2)不能调温度
             if dev_type == "AC":
-                if next_mode == 3:
+                current_mode = state.get("mode", 0)
+                if current_mode == 3 and (prop == "temp" or prop == "fan"):
                     continue
-                if next_mode == 2:
-                    if prop == "temp":
-                        continue
+                if current_mode == 2 and prop == "temp":
+                    continue
             
             if prop == "temp":
                 current = state.get("temp", 26)
