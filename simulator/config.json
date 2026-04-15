@@ -1,0 +1,40 @@
+{
+    "mqtt": {
+        "broker": "127.0.0.1",
+        "port": 1883,
+        "username": "Stephen",
+        "password": "123456"
+    },
+    "user": {
+        "userId": "1001",
+        "scenes": [
+            {
+                "sceneId": "living",
+                "sceneName": "我的家"
+            },
+            {
+                "sceneId": "bedroom",
+                "sceneName": "卧室"
+            }
+        ]
+    },
+    "simulation": {
+        "interval": 3,
+        "enable_random": true,
+        "properties": {
+            "AC": {
+                "temp": {"min": 16, "max": 30, "change_probability": 0.3},
+                "fan": {"values": ["low", "mid", "high", "auto"], "change_probability": 0.2}
+            },
+            "Light": {
+                "brightness": {"min": 0, "max": 100, "change_probability": 0.25}
+            },
+            "Curtain": {
+                "position": {"min": 0, "max": 100, "change_probability": 0.2}
+            },
+            "Plug": {
+                "currentPower": {"min": 0, "max": 2000, "change_probability": 0.4}
+            }
+        }
+    }
+}
