@@ -52,8 +52,9 @@ class MqttSimulator:
                     setting["position"] = int(setting["position"])
                 if "power" in setting:
                     setting["power"] = int(setting["power"])
-                if "fan" in setting:
-                    setting["fan"] = int(setting["fan"])
+                if "fan" in setting and isinstance(setting["fan"], str):
+                    fan_map = {"low": 0, "mid": 1, "high": 2, "auto": 3}
+                    setting["fan"] = fan_map.get(setting["fan"], 0)
                 if "mode" in setting:
                     setting["mode"] = int(setting["mode"])
                 if "currentPower" in setting:
@@ -61,7 +62,7 @@ class MqttSimulator:
                 
                 device_key = f"{scene_id}/{device_id}"
                 self.devices[device_key] = {
-                    "device_id": device_id,  # 完整ID，如 1001_living_ac01
+                    "device_id": device_id,
                     "alias": alias,
                     "type": dev_type,
                     "scene_id": scene_id,
@@ -254,9 +255,10 @@ class MqttSimulator:
                 
                 if all_changes:
                     topic = f"{user_id}/{scene_id}/{device_id}/status"
+                    device_name = device.get("alias") or device.get("device_id", "未知设备")
                     print(f"发布 -> Topic: {topic}, Payload: {all_changes}")
                     if self.publish(topic, all_changes):
-                        print(f"  ✓ 发送成功: {device['alias']}")
+                        print(f"  ✓ 发送成功: {device_name}")
     
     def run(self):
         self.connect()
