@@ -138,27 +138,19 @@ class MqttSimulator:
         changes = {}
         
         for prop, config in props_config.items():
+            # 该属性不存在于当前设备状态中，跳过
+            if prop not in state:
+                continue
+            
             prob = config.get("change_probability", 0.2)
             if random.random() > prob:
                 continue
             
-            # power开关
-            if prop == "power":
-                new_power = 1 if state.get("power") == 0 else 0
-                changes["power"] = new_power
-                # 开机时亮度不能为0
-                if new_power == 1 and state.get("brightness", 0) == 0:
-                    changes["brightness"] = 25
-                # 关机时功率为0
-                if new_power == 0:
-                    changes["currentPower"] = 0
+            # 约束：设备关机时跳过状态变化（除了插座功率）
+            if state.get("power") == 0 and dev_type != "Plug":
                 continue
             
-            # 约束：设备关机时跳过状态变化
-            if state.get("power") == 0:
-                continue
-            
-            # 约束：灯开着时亮度不能为0（但可以是0作为档位）
+            # 约束：灯开着时亮度不能为0
             if dev_type == "Light" and prop == "brightness":
                 current = state.get("brightness", 50)
                 levels = config.get("levels", [0, 25, 50, 75, 100])
@@ -174,10 +166,10 @@ class MqttSimulator:
             if dev_type == "AC":
                 current_mode = state.get("mode", 0)
                 if current_mode == 3:  # auto模式
-                    continue  # 不改变任何属性
+                    continue
                 if current_mode == 2:  # dry模式
                     if prop == "temp":
-                        continue  # 不改变温度
+                        continue
             
             if prop == "temp":
                 current = state.get("temp", 26)

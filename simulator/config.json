@@ -25,21 +25,17 @@
             "AC": {
                 "temp": {"min": 16, "max": 30, "change_probability": 0.3},
                 "fan": {"values": [0, 1, 2, 3], "change_probability": 0.2},
-                "mode": {"values": [0, 1, 2, 3], "change_probability": 0.15},
-                "power": {"change_probability": 0.1}
+                "mode": {"values": [0, 1, 2, 3], "change_probability": 0.15}
             },
             "Light": {
                 "brightness": {"levels": [0, 25, 50, 75, 100], "change_probability": 0.25},
-                "mode": {"values": [0, 1, 2], "change_probability": 0.15},
-                "power": {"change_probability": 0.1}
+                "mode": {"values": [0, 1, 2], "change_probability": 0.15}
             },
             "Curtain": {
-                "position": {"min": 0, "max": 100, "change_probability": 0.2},
-                "power": {"change_probability": 0.1}
+                "position": {"min": 0, "max": 100, "change_probability": 0.2}
             },
             "Plug": {
-                "currentPower": {"min": 0, "max": 2000, "change_probability": 0.4},
-                "power": {"change_probability": 0.1}
+                "currentPower": {"min": 0, "max": 2000, "change_probability": 0.4}
             }
         }
     }
