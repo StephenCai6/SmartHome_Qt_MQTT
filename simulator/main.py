@@ -221,8 +221,12 @@ class MqttSimulator:
                 changes["fan"] = random.choice(fan_values)
             
             elif prop == "mode":
+                current_mode_val = state.get("mode", 0)
                 mode_values = config.get("values", [0, 1, 2, 3])
-                changes["mode"] = random.choice(mode_values)
+                # 避免切换到相同模式
+                available_modes = [m for m in mode_values if m != current_mode_val]
+                if available_modes:
+                    changes["mode"] = random.choice(available_modes)
             
             elif prop == "position":
                 current = state.get("position", 50)
