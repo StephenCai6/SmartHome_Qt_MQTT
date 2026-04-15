@@ -103,6 +103,7 @@ class MqttSimulator:
         
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
+        self.client.on_message = self.on_message
         
         try:
             self.client.connect(self.mqtt_config["broker"], self.mqtt_config["port"], 60)
@@ -113,8 +114,33 @@ class MqttSimulator:
     def on_connect(self, client, userdata, flags, rc):
         if rc == 0:
             print(f"✓ MQTT连接成功 - Broker: {self.mqtt_config['broker']}:{self.mqtt_config['port']}")
+            # 订阅所有设备的消息，格式：userId/sceneId/deviceId/控制属性
+            user_id = self.user_config["userId"]
+            for scene in self.user_config["scenes"]:
+                topic = f"{user_id}/{scene['sceneId']}/#"
+                client.subscribe(topic)
+                print(f"  订阅: {topic}")
         else:
             print(f"✗ MQTT连接失败 - 错误码: {rc}")
+    
+    def on_message(self, client, userdata, msg):
+        try:
+            topic = msg.topic
+            payload = json.loads(msg.payload.decode('utf-8'))
+            print(f"收到 <- Topic: {topic}, Payload: {payload}")
+            
+            # 解析topic获取设备
+            parts = topic.split("/")
+            if len(parts) >= 3:
+                device_id = parts[2]
+                # 查找对应设备并更新状态
+                for device_key, device in self.devices.items():
+                    if device["device_id"] == device_id:
+                        device["state"].update(payload)
+                        print(f"  更新设备状态: {device.get('alias', device_id)}")
+                        break
+        except Exception as e:
+            print(f"解析消息失败: {e}")
     
     def on_disconnect(self, client, userdata, rc):
         print(f"⚠ MQTT断开连接 - 错误码: {rc}, 正在重连...")
@@ -136,6 +162,10 @@ class MqttSimulator:
         state = device["state"]
         props_config = self.simulation_config["properties"].get(dev_type, {})
         
+        # 约束：没开机的设备不模拟
+        if state.get("power") == 0:
+            return None
+        
         changes = {}
         
         for prop, config in props_config.items():
@@ -147,15 +177,17 @@ class MqttSimulator:
             if random.random() > prob:
                 continue
             
-            # 约束：设备关机时跳过状态变化（除了插座功率）
-            if state.get("power") == 0 and dev_type != "Plug":
-                continue
-            
-            # 约束：灯开着时亮度不能为0
+            # 约束：灯亮度只有五档，开机时不能为0
             if dev_type == "Light" and prop == "brightness":
-                current = state.get("brightness", 50)
-                levels = config.get("levels", [0, 25, 50, 75, 100])
-                idx = levels.index(current) if current in levels else 0
+                current = state.get("brightness", 100)
+                # 初始值检查：如果亮度为0，设为60
+                if current == 0:
+                    current = 60
+                levels = config.get("levels", [20, 40, 60, 80, 100])
+                # 确保当前值在levels中
+                if current not in levels:
+                    current = levels[2]  # 默认60
+                idx = levels.index(current)
                 delta = random.choice([-1, -1, 0, 0, 1, 1])
                 new_idx = max(0, min(len(levels)-1, idx + delta))
                 new_brightness = levels[new_idx]
@@ -174,6 +206,7 @@ class MqttSimulator:
             
             if prop == "temp":
                 current = state.get("temp", 26)
+                # 约束：温度只能在16-30之间
                 new_temp = current + random.choice([-1, 0, 1])
                 new_temp = max(config["min"], min(config["max"], new_temp))
                 if new_temp != current:
@@ -187,13 +220,6 @@ class MqttSimulator:
                 mode_values = config.get("values", [0, 1, 2, 3])
                 changes["mode"] = random.choice(mode_values)
             
-            elif prop == "brightness":
-                current = state.get("brightness", 50)
-                delta = random.choice([-20, -10, 10, 20, 0])
-                new_brightness = max(0, min(100, current + delta))
-                if new_brightness != current:
-                    changes["brightness"] = new_brightness
-            
             elif prop == "position":
                 current = state.get("position", 50)
                 delta = random.choice([-15, -10, 10, 15, 0])
@@ -204,9 +230,8 @@ class MqttSimulator:
             elif prop == "currentPower":
                 power_min = config.get("min", 0)
                 power_max = config.get("max", 2000)
-                if state.get("power") == 1:
-                    new_power = random.randint(power_min, power_max)
-                    changes["currentPower"] = new_power
+                new_power = random.randint(power_min, power_max)
+                changes["currentPower"] = new_power
         
         return changes if changes else None
     
