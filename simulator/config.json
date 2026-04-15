@@ -35,7 +35,7 @@
                 "position": {"min": 0, "max": 100, "change_probability": 0.2}
             },
             "Plug": {
-                "currentPower": {"min": 0, "max": 2000, "change_probability": 0.4}
+                "currentPower": {"min": 10, "max": 1500, "change_probability": 0.4}
             }
         }
     }

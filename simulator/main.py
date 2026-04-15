@@ -236,7 +236,11 @@ class MqttSimulator:
         return changes if changes else None
     
     def update_energy(self, device_key, device):
-        if device["type"] != "Plug" or device["state"].get("power") != 1:
+        # 关机时不计算电量
+        if device["state"].get("power") == 0:
+            # 如果之前有累加器，删除它
+            if device_key in self.energy_accumulator:
+                del self.energy_accumulator[device_key]
             return None
         
         current_power = device["state"].get("currentPower", 0)
