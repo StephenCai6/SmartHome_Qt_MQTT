@@ -16,7 +16,6 @@ class MqttSimulator:
         
         self.client = None
         self.devices = {}
-        self.energy_accumulator = {}
         
         self.load_devices_from_db()
         
@@ -70,9 +69,6 @@ class MqttSimulator:
                 }
                 
                 print(f"加载设备: {alias} (ID: {device_id}, 类型: {dev_type}, 场景: {scene_id})")
-                
-                if dev_type == "Plug" and setting.get("power") == 1:
-                    self.energy_accumulator[device_key] = setting.get("todayEnergy", 0.0)
             
             conn.close()
             print(f"已加载 {len(self.devices)} 个设备")
@@ -94,8 +90,6 @@ class MqttSimulator:
         for dev in default_devices:
             key = f"{dev['scene_id']}/{dev['device_id']}"
             self.devices[key] = dev
-            if dev["type"] == "Plug" and dev["state"].get("power") == 1:
-                self.energy_accumulator[key] = dev["state"].get("todayEnergy", 0.0)
     
     def connect(self):
         self.client = mqtt.Client()
@@ -246,26 +240,6 @@ class MqttSimulator:
         
         return changes if changes else None
     
-    def update_energy(self, device_key, device):
-        # 关机时不计算电量
-        if device["state"].get("power") == 0:
-            # 如果之前有累加器，删除它
-            if device_key in self.energy_accumulator:
-                del self.energy_accumulator[device_key]
-            return None
-        
-        current_power = device["state"].get("currentPower", 0)
-        if current_power > 0:
-            if device_key not in self.energy_accumulator:
-                self.energy_accumulator[device_key] = device["state"].get("todayEnergy", 0.0)
-            
-            addition = current_power / 3600000.0 * self.simulation_config.get("interval", 3)
-            self.energy_accumulator[device_key] += addition
-            new_energy = round(self.energy_accumulator[device_key], 6)
-            device["state"]["todayEnergy"] = new_energy
-            return {"todayEnergy": new_energy}
-        return None
-    
     def simulate(self):
         user_id = self.user_config["userId"]
         
@@ -280,18 +254,11 @@ class MqttSimulator:
                 
                 changes = self.generate_random_change(device_key, device)
                 
-                energy_change = None
-                if device["type"] == "Plug":
-                    energy_change = self.update_energy(device_key, device)
-                
                 all_changes = {}
                 if changes:
                     all_changes.update(changes)
                     for k, v in changes.items():
                         device["state"][k] = v
-                
-                if energy_change:
-                    all_changes.update(energy_change)
                 
                 if all_changes:
                     topic = f"{user_id}/{scene_id}/{device_id}/status"
