@@ -126,18 +126,29 @@ class MqttSimulator:
     def on_message(self, client, userdata, msg):
         try:
             topic = msg.topic
-            payload = json.loads(msg.payload.decode('utf-8'))
+            payload = msg.payload.decode('utf-8')
             print(f"收到 <- Topic: {topic}, Payload: {payload}")
             
-            # 解析topic获取设备
+            # 解析topic: userId/sceneId/deviceId/property
             parts = topic.split("/")
-            if len(parts) >= 3:
+            if len(parts) >= 4:
                 device_id = parts[2]
+                property_name = parts[3]  # 如 power, temp, brightness 等
+                
+                # 尝试解析payload为数值
+                try:
+                    value = int(payload)
+                except ValueError:
+                    try:
+                        value = float(payload)
+                    except ValueError:
+                        value = payload
+                
                 # 查找对应设备并更新状态
                 for device_key, device in self.devices.items():
                     if device["device_id"] == device_id:
-                        device["state"].update(payload)
-                        print(f"  更新设备状态: {device.get('alias', device_id)}")
+                        device["state"][property_name] = value
+                        print(f"  更新设备状态: {device.get('alias', device_id)} -> {property_name}={value}")
                         break
         except Exception as e:
             print(f"解析消息失败: {e}")
