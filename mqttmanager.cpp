@@ -278,8 +278,10 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     int sIdx = m_currentUser.currentSceneIndex; // 记录当前场景索引
     DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[index];
 
-    // 1. 发送 MQTT
-    QString topic = QString("%1/%2/%3").arg(m_currentSubscription.section('/', 0, 1), dev.deviceId, property);
+    // 1. 发送 MQTT - 格式: userId/sceneId/deviceId/property
+    QString sceneId = m_currentUser.scenes[sIdx].sceneId;
+    QString topic = QString("%1/%2/%3/%4").arg(m_currentUser.userId, sceneId, dev.deviceId, property);
+    qDebug() << "发送控制指令 -> Topic:" << topic << "Value:" << value;
     m_client->publish(topic, value.toString().toUtf8());
 
     // 2. 更新内存中的状态
