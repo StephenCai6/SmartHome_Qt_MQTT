@@ -196,7 +196,7 @@ class MqttSimulator:
                 delta = random.choice([-1, -1, 0, 0, 1, 1])
                 new_idx = max(0, min(len(levels)-1, idx + delta))
                 new_brightness = levels[new_idx]
-if new_brightness != current:
+                if new_brightness != current:
                     changes["brightness"] = new_brightness
                 continue
             
