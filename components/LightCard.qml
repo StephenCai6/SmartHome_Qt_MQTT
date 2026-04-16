@@ -37,6 +37,7 @@ Rectangle {
     // 亮度数值动画保持不变
     onBrightnessChanged: {
         brightAnim.stop()
+        brightAnim.from = displayAnim.value
         brightAnim.to = brightness
         brightAnim.start()
     }
@@ -131,7 +132,10 @@ Rectangle {
             NumberAnimation {
                 id: brightAnim; target: displayAnim; property: "value"
                 duration: 500; easing.type: Easing.OutCubic
-                from: displayAnim.value
+            }
+
+            Component.onCompleted: {
+                displayAnim.value = brightness
             }
         }
 
