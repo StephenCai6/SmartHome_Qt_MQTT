@@ -265,7 +265,9 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
                         emit deviceDataChanged(i, it.key(), it.value().toVariant());
                     }
                 }
-                return; // 找到了就直接退出循环
+                // 写入数据库
+                saveDeviceToDb(devices[i]);
+                return;
             }
         }
     }
@@ -320,6 +322,37 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     }
 
     // 4. 存回数据库
+    QJsonDocument doc(orderedObj);
+    QString settingsJson = doc.toJson(QJsonDocument::Compact);
+
+    QSqlQuery query(m_db);
+    query.exec("PRAGMA busy_timeout = 500;");
+    query.prepare("UPDATE devices SET setting = :val WHERE deviceId = :did");
+    query.bindValue(":val", settingsJson);
+    query.bindValue(":did", dev.deviceId);
+
+    if(!query.exec()) {
+        qDebug() << "数据库更新失败:" << query.lastError().text();
+    }
+}
+
+void MqttManager::saveDeviceToDb(const DeviceInfo &dev) {
+    QJsonObject orderedObj;
+    if (dev.settings.contains("power")) {
+        orderedObj.insert("power", QJsonValue::fromVariant(dev.settings.value("power")));
+    }
+    if (dev.settings.contains("mode")) {
+        orderedObj.insert("mode", QJsonValue::fromVariant(dev.settings.value("mode")));
+    }
+    QMapIterator<QString, QVariant> it(dev.settings);
+    while (it.hasNext()) {
+        it.next();
+        QString key = it.key();
+        if (key != "power" && key != "mode") {
+            orderedObj.insert(key, QJsonValue::fromVariant(it.value()));
+        }
+    }
+
     QJsonDocument doc(orderedObj);
     QString settingsJson = doc.toJson(QJsonDocument::Compact);
 

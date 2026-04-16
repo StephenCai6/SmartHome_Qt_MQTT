@@ -112,20 +112,18 @@ private slots:
 private:
     QMqttClient *m_client;
     QSqlDatabase m_db;
-    UserInfo m_currentUser;                  // 当前登录用户实像（包含其名下的场景目录和已加载的设备）
-    QList<UserInfo> m_userTable;             // 模拟“用户表”：存账号、密码及关联的场景清单
-    QMap<QString, QList<DeviceInfo>> m_dbDevices; // 模拟“设备详情表”：Key 为 sceneId，Value 为该场景下的所有设备
+    UserInfo m_currentUser;
+    QList<UserInfo> m_userTable;
+    QMap<QString, QList<DeviceInfo>> m_dbDevices;
 
-    QString m_currentSubscription;           // 记录当前正在订阅的 Topic 路径（如 "1001/home/#"），切换时用于退订旧路径
-    QTimer *m_energyTimer;                   // 用于电量累加的定时器
-    QDate m_lastDate;                        // 记录上次执行计算的日期
-    QSet<QPair<int, int>> m_activePlugs;     // 使用 QSet 可以防止重复注册
+    QString m_currentSubscription;
+    QSet<QPair<int, int>> m_activePlugs;
 
-    // --- 内部逻辑函数 ---
-    void initMockDatabase();                 // 启动时初始化模拟数据（相当于 DB 的数据持久化）
-    void loadDevicesForCurrentScene();       // 【核心】懒加载逻辑：只在需要时才去 m_dbDevices 查数据
-    void updateMqttSubscription();           // 【核心】动态 Topic 管理：确保只接收当前看得到的场景消息
-    void updateActiveList();                 // 根据当前状态刷新注册表
+    void initMockDatabase();
+    void loadDevicesForCurrentScene();
+    void updateMqttSubscription();
+    void updateActiveList();
+    void saveDeviceToDb(const DeviceInfo &dev);
 };
 
 #endif // MQTTMANAGER_H
