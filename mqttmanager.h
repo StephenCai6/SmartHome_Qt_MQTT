@@ -118,6 +118,8 @@ private:
 
     QString m_currentSubscription;
     QSet<QPair<int, int>> m_activePlugs;
+    QTimer *m_energyTimer;
+    QDate m_lastDate;
 
     void initMockDatabase();
     void loadDevicesForCurrentScene();
