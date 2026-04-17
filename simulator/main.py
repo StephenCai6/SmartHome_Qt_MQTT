@@ -84,8 +84,8 @@ class MqttSimulator:
             {"device_id": "1001_bedroom_ac01", "type": "AC", "scene_id": "1001_bedroom", "state": {"power": 1, "temp": 25, "mode": 1, "fan": 1}},
             {"device_id": "1001_bedroom_light01", "type": "Light", "scene_id": "1001_bedroom", "state": {"power": 1, "brightness": 60, "mode": 2}},
             {"device_id": "1001_bedroom_curtain01", "type": "Curtain", "scene_id": "1001_bedroom", "state": {"power": 1, "position": 80}},
-            {"device_id": "1001_bedroom_plug01", "type": "Plug", "scene_id": "1001_bedroom", "state": {"power": 1, "currentPower": 150, "todayEnergy": 0.0}},
-            {"device_id": "1001_living_plug01", "type": "Plug", "scene_id": "1001_living", "state": {"power": 0, "currentPower": 0, "todayEnergy": 0.0}},
+            {"device_id": "1001_bedroom_plug01", "type": "Plug", "scene_id": "1001_bedroom", "state": {"power": 1, "currentPower": 150}},
+            {"device_id": "1001_living_plug01", "type": "Plug", "scene_id": "1001_living", "state": {"power": 0, "currentPower": 0}},
         ]
         for dev in default_devices:
             key = f"{dev['scene_id']}/{dev['device_id']}"

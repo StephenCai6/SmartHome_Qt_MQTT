@@ -293,13 +293,22 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     // --- 【新增逻辑】：维护活跃计费清单 ---
     if (dev.type == "Plug" && property == "power") {
         if (value.toInt() == 1) {
-            // 开机：加入清单，定时器开始为它累加电量
+            // 开机：加入清单，定时器开始累加运行时间
             m_activePlugs.insert(qMakePair(sIdx, index));
-            qDebug() << "插座已开机，加入计费清单";
+            qDebug() << "插座已开机，加入运行清单";
+            // 重置运行时间
+            dev.settings["runTime"] = 0;
+            dev.settings["timerDuration"] = 0;
+            dev.settings["timerRemaining"] = 0;
+            emit deviceDataChanged(index, "runTime", 0);
+            emit deviceDataChanged(index, "timerRemaining", 0);
         } else {
-            // 关机：移出清单，定时器停止计算
+            // 关机：移出清单，停止计算，并立即保存
             m_activePlugs.remove(qMakePair(sIdx, index));
-            qDebug() << "插座已关机，停止计费";
+            qDebug() << "插座已关机，停止运行";
+            // 关机时立即保存数据
+            saveDeviceToDb(dev);
+            qDebug() << "插座已保存数据到数据库";
         }
     }
     // ------------------------------------
@@ -433,9 +442,36 @@ double MqttManager::getDevicePowerVal(int index) {
     return dev.settings.value("currentPower", 0.0).toDouble();
 }
 
-double MqttManager::getDeviceEnergy(int index) {
+double MqttManager::getDeviceRunTime(int index) {
     DEV_CHECK(index, 0.0)
-    return dev.settings.value("todayEnergy", 0.0).toDouble();
+    return dev.settings.value("runTime", 0.0).toDouble();
+}
+
+int MqttManager::getDeviceTimerRemaining(int index) {
+    DEV_CHECK(index, 0)
+    return dev.settings.value("timerRemaining", 0).toInt();
+}
+
+void MqttManager::setDeviceTimer(int index, int minutes) {
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (sIdx < 0 || sIdx >= m_currentUser.scenes.size() || index < 0 || index >= m_currentUser.scenes[sIdx].devices.size()) return;
+    
+    DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[index];
+    dev.settings["timerDuration"] = minutes * 60;
+    dev.settings["timerRemaining"] = minutes * 60;
+    emit deviceDataChanged(index, "timerRemaining", minutes * 60);
+    qDebug() << "设置定时:" << minutes << "分钟";
+}
+
+void MqttManager::cancelDeviceTimer(int index) {
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (sIdx < 0 || sIdx >= m_currentUser.scenes.size() || index < 0 || index >= m_currentUser.scenes[sIdx].devices.size()) return;
+    
+    DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[index];
+    dev.settings["timerDuration"] = 0;
+    dev.settings["timerRemaining"] = 0;
+    emit deviceDataChanged(index, "timerRemaining", 0);
+    qDebug() << "取消定时";
 }
 
 // --- MQTT 基础状态管理 ---
@@ -476,15 +512,17 @@ void MqttManager::processGlobalEnergy() {
     // --- 1. 每日重置逻辑 (保持遍历所有，因为关着的灯也要清零) ---
     QDate currentDate = QDate::currentDate();
     if (m_lastDate.isValid() && currentDate != m_lastDate) {
-        qDebug() << "检测到日期更替，正在重置所有插座电量...";
+        qDebug() << "检测到日期更替，正在重置所有插座运行时间...";
         for (int s = 0; s < m_currentUser.scenes.size(); ++s) {
             auto &devs = m_currentUser.scenes[s].devices;
             for (int i = 0; i < devs.size(); ++i) {
                 if (devs[i].type == "Plug") {
-                    devs[i].settings["todayEnergy"] = 0.0;
-                    // 如果刚好是当前场景，通知 UI 归零
+                    devs[i].settings["runTime"] = 0.0;
+                    devs[i].settings["timerDuration"] = 0;
+                    devs[i].settings["timerRemaining"] = 0;
                     if (s == m_currentUser.currentSceneIndex) {
-                        emit deviceDataChanged(i, "todayEnergy", 0.0);
+                        emit deviceDataChanged(i, "runTime", 0.0);
+                        emit deviceDataChanged(i, "timerRemaining", 0);
                     }
                 }
             }
@@ -493,47 +531,56 @@ void MqttManager::processGlobalEnergy() {
     }
     m_lastDate = currentDate;
 
-    // --- 2. 核心累加逻辑 (使用活跃清单，效率最高) ---
-    if (m_activePlugs.isEmpty()) return; // 没有开着的插座，直接退出
+    // --- 2. 核心累加逻辑 (运行时间 + 定时) ---
+    if (m_activePlugs.isEmpty()) return;
 
     bool hasDataChanged = false;
     int currentSIdx = m_currentUser.currentSceneIndex;
 
-    // 只遍历在 sendDeviceControl 里注册过的活跃插座
     for (const auto &pos : m_activePlugs) {
-        int sIdx = pos.first;  // 场景索引
-        int dIdx = pos.second; // 设备索引
+        int sIdx = pos.first;
+        int dIdx = pos.second;
 
         DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[dIdx];
-        double pVal = dev.settings.value("currentPower", 0.0).toDouble();
-
-        if (pVal > 0) {
-            double currentE = dev.settings.value("todayEnergy", 0.0).toDouble();
-
-            // 计算增量并保持 6 位精度（为了 Wh 换算不丢失）
-            double addition = pVal / 3600000.0;
-            double rawEnergy = currentE + addition;
-            double newEnergy = qRound(rawEnergy * 1000000.0) / 1000000.0;
-
-            // 更新内存
-            dev.settings["todayEnergy"] = newEnergy;
-
-            // 【关键】：只有该设备属于当前正在看的场景时，才发信号刷 UI
+        
+        // 运行时间累加
+        double currentRunTime = dev.settings.value("runTime", 0.0).toDouble();
+        double newRunTime = currentRunTime + 1.0;
+        dev.settings["runTime"] = newRunTime;
+        
+        if (sIdx == currentSIdx) {
+            emit deviceDataChanged(dIdx, "runTime", newRunTime);
+        }
+        
+        // 定时器倒计时
+        int timerRemaining = dev.settings.value("timerRemaining", 0).toInt();
+        if (timerRemaining > 0) {
+            timerRemaining--;
+            dev.settings["timerRemaining"] = timerRemaining;
+            
             if (sIdx == currentSIdx) {
-                emit deviceDataChanged(dIdx, "todayEnergy", newEnergy);
+                emit deviceDataChanged(dIdx, "timerRemaining", timerRemaining);
+            }
+            
+            // 定时到，自动关机
+            if (timerRemaining == 0) {
+                dev.settings["power"] = 0;
+                emit deviceDataChanged(dIdx, "power", 0);
+                m_activePlugs.remove(qMakePair(sIdx, dIdx));
+                qDebug() << "定时到，自动关闭插座";
             }
             hasDataChanged = true;
         }
     }
 
     // --- 3. 定时存盘逻辑 ---
-    int currentMin = QTime::currentTime().minute();
     int currentSec = QTime::currentTime().second();
+    int currentMin = QTime::currentTime().minute();
 
-    // 每 5 分钟存一次，或者你觉得 30 秒更保险也可以
-    if (hasDataChanged && (currentMin % 5 == 0 && currentSec == 0)) {
+    // 每 1 分钟存一次
+    if (hasDataChanged && (currentSec == 0)) {
         saveAllDevicesToDb();
-        qDebug() << "已自动保存各场景活跃设备电量";
+        qDebug() << "已自动保存设备状态";
     }
 }
 
