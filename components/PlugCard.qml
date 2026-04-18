@@ -11,17 +11,15 @@ Rectangle {
     property string deviceName: "智能插座"
     property int power: 0
     property double currentPower: 0.0
-    property double todayEnergy: 0.0
-    property double energyBuffer: 0.0   // 定义每度电的累加基础
+    property double runTime: 0.0          // 今日累计运行时间（秒）
+    property int timerRemaining: 0       // 定时剩余时间（秒）
 
-    // --- 配色方案 (改为白底风格) ---
-    readonly property color activeColor: "#4A4A4A"    // 开启时的
-    readonly property color inactiveColor: "#BDBDBD"  // 关闭时的灰色
+    readonly property color activeColor: "#4A4A4A"
+    readonly property color inactiveColor: "#BDBDBD"
     readonly property color bgColor: "#F5F5F5"
 
-    // color: bgColor
     border.width: 2
-    border.color: power === 1 ? activeColor : "#E0E0E0" // 仅边框变色
+    border.color: power === 1 ? activeColor : "#E0E0E0"
     color: power === 1 ? bgColor : "white"
 
     Behavior on border.color { ColorAnimation { duration: 300 } }
@@ -30,9 +28,9 @@ Rectangle {
         if (deviceIndex !== -1) {
             power = myMqtt.getDevicePower(deviceIndex)
             currentPower = myMqtt.getDevicePowerVal(deviceIndex)
-            todayEnergy = myMqtt.getDeviceEnergy(deviceIndex)
-
-            console.log(deviceName + " 初始状态读取完毕: 功率=" + currentPower + " 电量=" + todayEnergy)
+            runTime = myMqtt.getDeviceRunTime(deviceIndex)
+            timerRemaining = myMqtt.getDeviceTimerRemaining(deviceIndex)
+            console.log(deviceName + " 初始状态读取完毕: 功率=" + currentPower + " 运行时间=" + runTime)
         }
     }
 
@@ -42,56 +40,41 @@ Rectangle {
             if (index === deviceIndex) {
                 if (property === "power") {
                     power = value
+                    if (value === 0) {
+                        runTime = 0
+                        timerRemaining = 0
+                    }
                 } else if (property === "currentPower") {
                     currentPower = parseFloat(value).toFixed(1)
-                } else if (property === "todayEnergy") {
-                    // C++ 算好发过来，这里直接更新，UI 就会跟着跳动
-                    todayEnergy = value
+                } else if (property === "runTime") {
+                    runTime = value
+                } else if (property === "timerRemaining") {
+                    timerRemaining = value
                 }
             }
         }
     }
-    // onPowerChanged: {
-    //     if (power === 1) {
-    //         if (currentPower <= 0) {
-    //             currentPower = (Math.random() * 15 + 5).toFixed(1)
-    //         }
-    //     } else {
-    //         currentPower = 0.0
-    //     }
-    // }
 
-    // // 用电量计算公式：度(kWh) = (功率W * 时间h) / 1000, 增加量 = (currentPower * 1s) / 3600000
-    // function updateEnergy() {
-    //     if (power === 1 && currentPower > 0) {
-    //         let addition = currentPower / 3600000;
-    //         todayEnergy += addition;
-    //     }
-    // }
-
-    // // 刷新定时器：每秒更新一次功率并计算电量
-    // Timer {
-    //     id: dataRefreshTimer
-    //     interval: 1000 // 1秒更新一次
-    //     running: true
-    //     repeat: true
-    //     onTriggered: {
-    //         if (deviceIndex !== -1) {
-    //             // 1. 从后端/数据库接口获取最新功率
-    //             let realPower = myMqtt.getDevicePowerVal(deviceIndex)
-
-    //             // 2. 如果开启状态且获取到的是0(模拟数据缺失)，给个随机波动
-    //             if (power === 1 && realPower <= 0) {
-    //                 currentPower = (Math.random() * 5 + 15).toFixed(1)
-    //             } else {
-    //                 currentPower = realPower
-    //             }
-
-    //             // 3. 执行电量累加公式
-    //             updateEnergy()
-    //         }
-    //     }
-    // }
+    function formatTime(seconds) {
+        var h = Math.floor(seconds / 3600)
+        var m = Math.floor((seconds % 3600) / 60)
+        var s = seconds % 60
+        
+        if (h > 0) {
+            var result = h + "h"
+            if (m > 0) result += " " + m + "min"
+            if (s > 0) result += " " + s + "s"
+            return result
+        } else if (m > 0) {
+            var result = m + "min"
+            if (s > 0) result += " " + s + "s"
+            return result
+        } else if (s > 0) {
+            return s + "s"
+        } else {
+            return "--"
+        }
+    }
 
     Column {
         anchors.fill: parent
@@ -139,21 +122,14 @@ Rectangle {
                         power = nextPower
                         myMqtt.sendDeviceControl(deviceIndex, "power", nextPower)
                         console.log(deviceName + " 电源切换为: " + nextPower)
-
-                        if (nextPower === 0) {
-                            myMqtt.sendDeviceControl(deviceIndex, "todayEnergy", todayEnergy)
-                            console.log("检测到关机，已强制存盘当前电量：" + todayEnergy.toFixed(3))
-                        }
-                        // myMqtt.sendDeviceControl(deviceIndex, "power", power === 1 ? 0 : 1)
                     }
                 }
             }
         }
 
-        // --- 2. 中间：大数字功率显示区 (水平居中) ---
+        // --- 2. 中间：大数字功率显示区 ---
         Item {
-            width: parent.width; height: 90
-            // 加一个淡灰色的背景块，跟空调统一
+            width: parent.width; height: 70
             Rectangle {
                 anchors.fill: parent
                 color: power === 1 ? "#F9F9F9" : "transparent"
@@ -166,7 +142,7 @@ Rectangle {
                 Text {
                     text: power === 1 ? currentPower : "0.0"
                     font.pixelSize: 48; font.bold: true
-                    color: power === 1 ? "#4A4A4A" : "#CCCCCC" // 换成深灰
+                    color: power === 1 ? "#4A4A4A" : "#CCCCCC"
                 }
                 Text {
                     text: "当前功率 (W)"; font.pixelSize: 11
@@ -183,23 +159,23 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
         }
 
-        // --- 3. 底部：用电量统计 (改为垂直堆叠居中) ---
+        // --- 3. 底部：运行时间 + 定时 ---
         Column {
             width: parent.width
             spacing: 6
 
+            // 运行时间
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 3
+                spacing: 4
                 Text {
-                    text: "⚡"
-                    font.pixelSize: 14
-                    color: power === 1 ? "#FF9800" : "#CCC"
+                    text: "⏱"
+                    font.pixelSize: 13
+                    color: power === 1 ? "#4A4A4A" : "#CCC"
                     anchors.verticalCenter: parent.verticalCenter
                 }
-
                 Text {
-                    text: "今日累计用电"
+                    text: "本次运行"
                     font.pixelSize: 11
                     color: "#999"
                     anchors.verticalCenter: parent.verticalCenter
@@ -207,28 +183,194 @@ Rectangle {
             }
 
             Text {
-                id: energyValueText
-                property double displayWh: todayEnergy * 1000
-                // todayEnergy(度) * 1000 = Wh ,  .toFixed(2) 保留俩位小数即可
-                text: displayWh.toFixed(2) + " <font color='#999' size='2'>Wh</font>"
-                textFormat: Text.RichText
-                font.pixelSize: 22
+                text: power === 1 ? formatTime(runTime) : "--"
+                font.pixelSize: 18
                 font.bold: true
                 color: power === 1 ? "#4A4A4A" : "#AAAAAA"
                 anchors.horizontalCenter: parent.horizontalCenter
             }
+
+            // 定时区域
+            Item { width: parent.width; height: 2 }
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 6
+
+                Text {
+                    text: "⏰"
+                    font.pixelSize: 12
+                    color: (timerRemaining > 0) ? "#FF9800" : (power === 1 ? "#4A4A4A" : "#CCC")
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    text: timerRemaining > 0 ? formatTime(timerRemaining) : "定时"
+                    font.pixelSize: 11
+                    color: "#999"
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                // 定时按钮 / 取消按钮
+                Rectangle {
+                    width: 44; height: 20; radius: 10
+                    color: timerRemaining > 0 ? "#FF5722" : (power === 1 ? "#E0E0E0" : "#F5F5F5")
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    Text {
+                        text: timerRemaining > 0 ? "×" : "设置"
+                        font.pixelSize: 9
+                        font.bold: true
+                        color: timerRemaining > 0 ? "white" : (power === 1 ? "#666" : "#CCC")
+                        anchors.centerIn: parent
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: power === 1 || timerRemaining > 0
+                        onClicked: {
+                            if (timerRemaining > 0) {
+                                myMqtt.cancelDeviceTimer(deviceIndex)
+                            } else {
+                                timerMenu.open()
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // 占位弹簧
-        Item { QtObject { } }
-
-        // 安全提示状态
+        // 运行状态
         Text {
             width: parent.width
-            text: power === 1 ? "● 设备运行中" : "○ 已断电保护"
-            font.pixelSize: 11
+            text: power === 1 ? (timerRemaining > 0 ? "● 定时运行中" : "● 设备运行中") : "○ 已断电保护"
+            font.pixelSize: 10
             color: power === 1 ? "#4CAF50" : "#BBBBBB"
             horizontalAlignment: Text.AlignHCenter
+            y: parent.height - 30
+        }
+    }
+
+    // 定时选择弹窗
+    Popup {
+        id: timerMenu
+        width: 160; height: 190
+        x: (parent.width - width) / 2
+        y: (parent.height - height) / 2
+        padding: 0
+
+        background: Rectangle {
+            color: "white"
+            radius: 12
+        }
+
+        Column {
+            anchors.fill: parent
+            spacing: 8
+            padding: 12
+
+            // 标题
+            Text {
+                text: "⏰ 设置定时"
+                font.pixelSize: 13
+                font.bold: true
+                color: "#333"
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
+
+            // 快捷按钮 - 两行
+            Column {
+                spacing: 6
+                anchors.horizontalCenter: parent.horizontalCenter
+
+                Row {
+                    spacing: 6
+                    Rectangle {
+                        width: 65; height: 26; radius: 13
+                        color: "#E3F2FD"
+                        Text { text: "15min"; font.pixelSize: 11; color: "#1976D2"; anchors.centerIn: parent }
+                        MouseArea { anchors.fill: parent; onClicked: { myMqtt.setDeviceTimer(deviceIndex, 15); timerMenu.close() } }
+                    }
+                    Rectangle {
+                        width: 65; height: 26; radius: 13
+                        color: "#E3F2FD"
+                        Text { text: "30min"; font.pixelSize: 11; color: "#1976D2"; anchors.centerIn: parent }
+                        MouseArea { anchors.fill: parent; onClicked: { myMqtt.setDeviceTimer(deviceIndex, 30); timerMenu.close() } }
+                    }
+                }
+
+                Row {
+                    spacing: 6
+                    Rectangle {
+                        width: 65; height: 26; radius: 13
+                        color: "#E3F2FD"
+                        Text { text: "1h"; font.pixelSize: 11; color: "#1976D2"; anchors.centerIn: parent }
+                        MouseArea { anchors.fill: parent; onClicked: { myMqtt.setDeviceTimer(deviceIndex, 60); timerMenu.close() } }
+                    }
+                    Rectangle {
+                        width: 65; height: 26; radius: 13
+                        color: "#E3F2FD"
+                        Text { text: "2h"; font.pixelSize: 11; color: "#1976D2"; anchors.centerIn: parent }
+                        MouseArea { anchors.fill: parent; onClicked: { myMqtt.setDeviceTimer(deviceIndex, 120); timerMenu.close() } }
+                    }
+                }
+            }
+
+            // 自定义
+            Text {
+                text: "自定义"
+                font.pixelSize: 10; color: "#999"
+                anchors.horizontalCenter: parent.horizontalCenter
+            }
+
+            Row {
+                spacing: 4
+                anchors.horizontalCenter: parent.horizontalCenter
+
+                Rectangle {
+                    width: 35; height: 24; radius: 6
+                    color: "#F5F5F5"
+                    TextInput {
+                        id: customHourInput
+                        width: parent.width; height: parent.height
+                        font.pixelSize: 11; horizontalAlignment: TextInput.AlignHCenter; verticalAlignment: TextInput.AlignVCenter; color: "#333"
+                    }
+                }
+                Text { text: "h"; font.pixelSize: 10; color: "#666"; anchors.verticalCenter: parent.verticalCenter }
+
+                Rectangle {
+                    width: 35; height: 24; radius: 6
+                    color: "#F5F5F5"
+                    TextInput {
+                        id: customMinInput
+                        width: parent.width; height: parent.height
+                        font.pixelSize: 11; horizontalAlignment: TextInput.AlignHCenter; verticalAlignment: TextInput.AlignVCenter; color: "#333"
+                    }
+                }
+                Text { text: "min"; font.pixelSize: 10; color: "#666"; anchors.verticalCenter: parent.verticalCenter }
+            }
+
+            Item { height: 8 }
+
+            // 确定按钮
+            Rectangle {
+                width: 80; height: 24; radius: 12
+                color: "#2196F3"
+                anchors.horizontalCenter: parent.horizontalCenter
+                Text { text: "确定"; font.pixelSize: 11; font.bold: true; color: "white"; anchors.centerIn: parent }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        var h = parseInt(customHourInput.text) || 0
+                        var m = parseInt(customMinInput.text) || 0
+                        var totalMin = h * 60 + m
+                        if (totalMin > 0) {
+                            myMqtt.setDeviceTimer(deviceIndex, totalMin)
+                            timerMenu.close()
+                        }
+                    }
+                }
+            }
         }
     }
 }

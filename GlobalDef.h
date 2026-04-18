@@ -20,7 +20,9 @@ struct DeviceInfo {
     QString fan = "auto";  // 空调风速
     int pos = 0;           // 窗帘位置: 0-100
     double currentPower = 0.0;  // 当前实时功率 (单位: W)
-    double todayEnergy = 0.0;   // 今日累计用电量 (单位: kWh)
+    double runTime = 0.0;       // 今日累计运行时间 (单位: 秒)
+    int timerDuration = 0;      // 定时时长 (单位: 秒，0表示未定时)
+    int timerRemaining = 0;     // 定时剩余时间 (单位: 秒)
     double voltage = 220.0;     // 当前电压 (单位: V)*/
 
     // 拼装 Topic 的最后两段
@@ -36,6 +38,10 @@ struct SceneInfo {
 
     // 该场景包含的所有设备
     QList<DeviceInfo> devices;
+
+    // 今日累计用电
+    double todayEnergy = 0.0;
+    QString recordDate;
 };
 
 // 3. 用户信息 (最顶层)

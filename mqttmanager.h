@@ -69,7 +69,12 @@ public:
     Q_INVOKABLE int getDeviceBrightness(int index);// 获取亮度
     Q_INVOKABLE int getDeviceFan(int index);   // 获取风速
     Q_INVOKABLE double getDevicePowerVal(int index);   // 获取实时功率 (W)
-    Q_INVOKABLE double getDeviceEnergy(int index);     // 获取累计电量 (kWh)
+    Q_INVOKABLE double getDeviceRunTime(int index);      // 获取今日运行时间 (秒)
+    Q_INVOKABLE int getDeviceTimerRemaining(int index); // 获取定时剩余时间 (秒)
+    Q_INVOKABLE double getTodayTotalEnergy();           // 获取今日总用电量
+    Q_INVOKABLE double getCurrentSceneEnergy();         // 获取当前场景用电量
+    Q_INVOKABLE void setDeviceTimer(int index, int minutes); // 设置定时 (分钟)
+    Q_INVOKABLE void cancelDeviceTimer(int index);      // 取消定时
 
     Q_INVOKABLE int getIndexByAlias(const QString &alias);
     // Q_INVOKABLE QString getDeviceType(int index);
@@ -96,6 +101,7 @@ signals:
     void currentSceneChanged();     // 场景（家/办公室）切换时触发
     void deviceListChanged();       // 设备列表刷新时触发（如切场景或增减设备）
     void loginFailed();             // 账号或密码错误通知
+    void todayEnergyChanged();      // 今日总用电量变化
     /**
      * @brief 设备状态变更信号
      * 当收到 MQTT 推送的消息（status）时，通知 QML 对应的卡片更新状态
@@ -108,6 +114,7 @@ private slots:
 
     void processGlobalEnergy();  // 每秒执行一次的计算逻辑
     void saveAllDevicesToDb();   // 定时将内存数据同步到数据库
+    void saveScenesEnergyToDb(); // 定时保存场景能耗到数据库
 
 private:
     QMqttClient *m_client;
@@ -120,6 +127,7 @@ private:
     QSet<QPair<int, int>> m_activePlugs;
     QTimer *m_energyTimer;
     QDate m_lastDate;
+    double m_todayTotalEnergy;  // 今日总用电量 (kWh)
 
     void initMockDatabase();
     void loadDevicesForCurrentScene();

@@ -20,6 +20,7 @@ MqttManager::MqttManager(QObject *parent) : QObject(parent)
     m_client->setPort(1883);
     m_client->setUsername("Stephen");
     m_client->setPassword("123456");
+    m_todayTotalEnergy = 0.0;
 
     // 1. 初始化数据库
     if (QSqlDatabase::contains("qt_sql_default_connection")) {
@@ -124,7 +125,7 @@ void MqttManager::login(QString userId, QString password) {
         // 立即加载该用户的场景列表
         m_currentUser.scenes.clear();
         QSqlQuery sceneQuery(m_db);
-        sceneQuery.prepare("SELECT sceneId, sceneName FROM scenes WHERE userId = :uid");
+        sceneQuery.prepare("SELECT sceneId, sceneName, todayEnergy, recordDate FROM scenes WHERE userId = :uid");
         sceneQuery.bindValue(":uid", m_currentUser.userId);
 
         if (sceneQuery.exec()) {
@@ -132,24 +133,37 @@ void MqttManager::login(QString userId, QString password) {
                 SceneInfo scene;
                 scene.sceneId = sceneQuery.value("sceneId").toString();
                 scene.sceneName = sceneQuery.value("sceneName").toString();
-                // m_currentUser.scenes << scene;
-                // qDebug() << "加载场景:" << scene.sceneName;
+                scene.todayEnergy = sceneQuery.value("todayEnergy").toDouble();
+                scene.recordDate = sceneQuery.value("recordDate").toString();
 
-                QSqlQuery plugQuery(m_db);
-                plugQuery.prepare("SELECT deviceId, alias, type, location, setting FROM devices "
-                                  "WHERE sceneId = :sid AND type = 'Plug'"); // 只筛选 Plug
-                plugQuery.bindValue(":sid", scene.sceneId);
+                // 检查日期是否需要重置
+                QString today = QDate::currentDate().toString("yyyy-MM-dd");
+                if (scene.recordDate != today) {
+                    scene.todayEnergy = 0.0;
+                    scene.recordDate = today;
+                    // 更新数据库
+                    QSqlQuery updateQuery(m_db);
+                    updateQuery.prepare("UPDATE scenes SET todayEnergy = 0, recordDate = ? WHERE sceneId = ?");
+                    updateQuery.bindValue(0, today);
+                    updateQuery.bindValue(1, scene.sceneId);
+                    updateQuery.exec();
+                }
 
-                if (plugQuery.exec()) {
-                    while (plugQuery.next()) {
+                // 加载该场景所有设备
+                QSqlQuery devQuery(m_db);
+                devQuery.prepare("SELECT deviceId, alias, type, location, setting FROM devices WHERE sceneId = :sid");
+                devQuery.bindValue(":sid", scene.sceneId);
+
+                if (devQuery.exec()) {
+                    while (devQuery.next()) {
                         DeviceInfo dev;
-                        dev.deviceId = plugQuery.value("deviceId").toString();
-                        dev.alias = plugQuery.value("alias").toString();
-                        dev.type = plugQuery.value("type").toString();
-                        dev.location = plugQuery.value("location").toString();
-                        dev.settings = QJsonDocument::fromJson(plugQuery.value("setting").toString().toUtf8()).toVariant().toMap();
+                        dev.deviceId = devQuery.value("deviceId").toString();
+                        dev.alias = devQuery.value("alias").toString();
+                        dev.type = devQuery.value("type").toString();
+                        dev.location = devQuery.value("location").toString();
+                        dev.settings = QJsonDocument::fromJson(devQuery.value("setting").toString().toUtf8()).toVariant().toMap();
 
-                        scene.devices << dev; // 此时这个 scene 里面只有插座
+                        scene.devices << dev;
                     }
                 }
                 m_currentUser.scenes << scene;
@@ -452,6 +466,18 @@ int MqttManager::getDeviceTimerRemaining(int index) {
     return dev.settings.value("timerRemaining", 0).toInt();
 }
 
+double MqttManager::getTodayTotalEnergy() {
+    return m_todayTotalEnergy;
+}
+
+double MqttManager::getCurrentSceneEnergy() {
+    int idx = m_currentUser.currentSceneIndex;
+    if (idx >= 0 && idx < m_currentUser.scenes.size()) {
+        return m_currentUser.scenes[idx].todayEnergy;
+    }
+    return 0.0;
+}
+
 void MqttManager::setDeviceTimer(int index, int minutes) {
     int sIdx = m_currentUser.currentSceneIndex;
     if (sIdx < 0 || sIdx >= m_currentUser.scenes.size() || index < 0 || index >= m_currentUser.scenes[sIdx].devices.size()) return;
@@ -460,6 +486,7 @@ void MqttManager::setDeviceTimer(int index, int minutes) {
     dev.settings["timerDuration"] = minutes * 60;
     dev.settings["timerRemaining"] = minutes * 60;
     emit deviceDataChanged(index, "timerRemaining", minutes * 60);
+    saveDeviceToDb(dev);
     qDebug() << "设置定时:" << minutes << "分钟";
 }
 
@@ -471,7 +498,8 @@ void MqttManager::cancelDeviceTimer(int index) {
     dev.settings["timerDuration"] = 0;
     dev.settings["timerRemaining"] = 0;
     emit deviceDataChanged(index, "timerRemaining", 0);
-    qDebug() << "取消定时";
+    saveDeviceToDb(dev);
+    qDebug() << "取消定时并保存";
 }
 
 // --- MQTT 基础状态管理 ---
@@ -509,78 +537,136 @@ QStringList MqttManager::sceneNames() const {
 void MqttManager::processGlobalEnergy() {
     if (m_currentUser.scenes.isEmpty()) return;
 
-    // --- 1. 每日重置逻辑 (保持遍历所有，因为关着的灯也要清零) ---
-    QDate currentDate = QDate::currentDate();
-    if (m_lastDate.isValid() && currentDate != m_lastDate) {
-        qDebug() << "检测到日期更替，正在重置所有插座运行时间...";
-        for (int s = 0; s < m_currentUser.scenes.size(); ++s) {
-            auto &devs = m_currentUser.scenes[s].devices;
+    // 定义固定功率
+    const double lightPower = 50.0;
+    const double curtainPower = 50.0;
+    const double acDefaultPower = 800.0;
+
+    // --- 按场景累加用电量 ---
+    m_todayTotalEnergy = 0.0;
+    for (int s = 0; s < m_currentUser.scenes.size(); ++s) {
+        SceneInfo &scene = m_currentUser.scenes[s];
+        double sceneEnergyThisSecond = 0.0;
+
+        for (int i = 0; i < scene.devices.size(); ++i) {
+            DeviceInfo &dev = scene.devices[i];
+            int power = dev.settings.value("power", 0).toInt();
+            if (power != 1) continue;
+
+            double devicePower = 0.0;
+            QString devType = dev.type;
+
+            if (devType == "Plug" || devType == "AC") {
+                devicePower = dev.settings.value("currentPower", 0.0).toDouble();
+                if (devType == "AC" && devicePower <= 0) {
+                    devicePower = acDefaultPower;
+                }
+            } else if (devType == "Light") {
+                devicePower = lightPower;
+            } else if (devType == "Curtain") {
+                devicePower = curtainPower;
+            }
+
+            if (devicePower > 0) {
+                sceneEnergyThisSecond += devicePower / 3600000.0;
+            }
+        }
+
+        scene.todayEnergy += sceneEnergyThisSecond;
+        m_todayTotalEnergy += scene.todayEnergy;
+    }
+
+    // 每60秒保存一次场景能耗到数据库
+    static int saveCounter = 0;
+    saveCounter++;
+    if (saveCounter >= 60) {
+        saveCounter = 0;
+        saveScenesEnergyToDb();
+    }
+
+    emit todayEnergyChanged();
+    
+    // 每10秒打印一次用电统计
+    static int printCounter = 0;
+    printCounter++;
+    if (printCounter >= 10) {
+        printCounter = 0;
+        int currentSIdx = m_currentUser.currentSceneIndex;
+        if (currentSIdx >= 0 && currentSIdx < m_currentUser.scenes.size()) {
+            qDebug() << "===== 当前场景用电 =====";
+            qDebug() << m_currentUser.scenes[currentSIdx].sceneName 
+                     << " 今日用电:" << QString::number(m_currentUser.scenes[currentSIdx].todayEnergy, 'f', 4) << "度";
+            
+            // 打印各设备用电详情
+            auto &devs = m_currentUser.scenes[currentSIdx].devices;
             for (int i = 0; i < devs.size(); ++i) {
-                if (devs[i].type == "Plug") {
-                    devs[i].settings["runTime"] = 0.0;
-                    devs[i].settings["timerDuration"] = 0;
-                    devs[i].settings["timerRemaining"] = 0;
-                    if (s == m_currentUser.currentSceneIndex) {
-                        emit deviceDataChanged(i, "runTime", 0.0);
-                        emit deviceDataChanged(i, "timerRemaining", 0);
+                int power = devs[i].settings.value("power", 0).toInt();
+                if (power == 1) {
+                    double p = 0;
+                    if (devs[i].type == "Plug" || devs[i].type == "AC") {
+                        p = devs[i].settings.value("currentPower", 0.0).toDouble();
+                        if (devs[i].type == "AC" && p <= 0) p = acDefaultPower;
+                    } else if (devs[i].type == "Light") {
+                        p = lightPower;
+                    } else if (devs[i].type == "Curtain") {
+                        p = curtainPower;
+                    }
+                    if (p > 0) {
+                        qDebug() << "  -" << devs[i].alias << "(" << devs[i].type << "):" << p << "W";
                     }
                 }
             }
+            qDebug() << "====================";
         }
-        saveAllDevicesToDb();
     }
-    m_lastDate = currentDate;
 
-    // --- 2. 核心累加逻辑 (运行时间 + 定时) ---
-    if (m_activePlugs.isEmpty()) return;
+    // --- 3. 更新活跃插座的运行时间 + 定时器 ---
+    if (m_activePlugs.isEmpty()) {
+        // 没有活跃插座但可能有其他设备在运行，仍需存盘
+    } else {
+        bool hasDataChanged = false;
+        int currentSIdx = m_currentUser.currentSceneIndex;
 
-    bool hasDataChanged = false;
-    int currentSIdx = m_currentUser.currentSceneIndex;
+        for (const auto &pos : m_activePlugs) {
+            int sIdx = pos.first;
+            int dIdx = pos.second;
 
-    for (const auto &pos : m_activePlugs) {
-        int sIdx = pos.first;
-        int dIdx = pos.second;
-
-        DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[dIdx];
-        
-        // 运行时间累加
-        double currentRunTime = dev.settings.value("runTime", 0.0).toDouble();
-        double newRunTime = currentRunTime + 1.0;
-        dev.settings["runTime"] = newRunTime;
-        
-        if (sIdx == currentSIdx) {
-            emit deviceDataChanged(dIdx, "runTime", newRunTime);
-        }
-        
-        // 定时器倒计时
-        int timerRemaining = dev.settings.value("timerRemaining", 0).toInt();
-        if (timerRemaining > 0) {
-            timerRemaining--;
-            dev.settings["timerRemaining"] = timerRemaining;
+            DeviceInfo &dev = m_currentUser.scenes[sIdx].devices[dIdx];
+            
+            // 运行时间累加
+            double currentRunTime = dev.settings.value("runTime", 0.0).toDouble();
+            double newRunTime = currentRunTime + 1.0;
+            dev.settings["runTime"] = newRunTime;
             
             if (sIdx == currentSIdx) {
-                emit deviceDataChanged(dIdx, "timerRemaining", timerRemaining);
+                emit deviceDataChanged(dIdx, "runTime", newRunTime);
             }
             
-            // 定时到，自动关机
-            if (timerRemaining == 0) {
-                dev.settings["power"] = 0;
-                emit deviceDataChanged(dIdx, "power", 0);
-                m_activePlugs.remove(qMakePair(sIdx, dIdx));
-                qDebug() << "定时到，自动关闭插座";
+            // 定时器倒计时
+            int timerRemaining = dev.settings.value("timerRemaining", 0).toInt();
+            if (timerRemaining > 0) {
+                timerRemaining--;
+                dev.settings["timerRemaining"] = timerRemaining;
+                
+                if (sIdx == currentSIdx) {
+                    emit deviceDataChanged(dIdx, "timerRemaining", timerRemaining);
+                }
+                
+                if (timerRemaining == 0) {
+                    dev.settings["power"] = 0;
+                    emit deviceDataChanged(dIdx, "power", 0);
+                    m_activePlugs.remove(qMakePair(sIdx, dIdx));
+                    qDebug() << "定时到，自动关闭插座";
+                }
+                hasDataChanged = true;
             }
-            hasDataChanged = true;
         }
-    }
 
-    // --- 3. 定时存盘逻辑 ---
-    int currentSec = QTime::currentTime().second();
-    int currentMin = QTime::currentTime().minute();
-
-    // 每 1 分钟存一次
-    if (hasDataChanged && (currentSec == 0)) {
-        saveAllDevicesToDb();
-        qDebug() << "已自动保存设备状态";
+        // 每分钟存盘
+        int currentSec = QTime::currentTime().second();
+        if (hasDataChanged && (currentSec == 0)) {
+            saveAllDevicesToDb();
+        }
     }
 }
 
@@ -604,6 +690,28 @@ void MqttManager::saveAllDevicesToDb() {
 
     if (m_db.commit()) {
         qDebug() << "所有设备状态已成功同步至数据库";
+    }
+}
+
+void MqttManager::saveScenesEnergyToDb() {
+    if (!m_db.isOpen()) return;
+
+    QSqlQuery query(m_db);
+    query.exec("PRAGMA busy_timeout = 500;");
+    m_db.transaction();
+
+    QString today = QDate::currentDate().toString("yyyy-MM-dd");
+
+    for (int s = 0; s < m_currentUser.scenes.size(); ++s) {
+        query.prepare("UPDATE scenes SET todayEnergy = :energy, recordDate = :date WHERE sceneId = :sid");
+        query.bindValue(":energy", m_currentUser.scenes[s].todayEnergy);
+        query.bindValue(":date", today);
+        query.bindValue(":sid", m_currentUser.scenes[s].sceneId);
+        query.exec();
+    }
+
+    if (m_db.commit()) {
+        qDebug() << "场景能耗已同步至数据库";
     }
 }
 

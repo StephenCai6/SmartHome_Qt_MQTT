@@ -111,6 +111,27 @@ Window {
                             leftPadding: 10 // 与 ComboBox 文字对齐
                         }
 
+                        // 当前场景用电
+                        Text {
+                            id: energyText
+                            text: "⚡ 今日用电 " + myMqtt.getCurrentSceneEnergy().toFixed(2) + " 度"
+                            font.pixelSize: 11;
+                            color: "#FF9800"
+                            leftPadding: 10
+                            Connections {
+                                target: myMqtt
+                                function onTodayEnergyChanged() {
+                                    energyText.text = "⚡ 今日用电 " + myMqtt.getCurrentSceneEnergy().toFixed(2) + " 度"
+                                }
+                            }
+                            Connections {
+                                target: myMqtt
+                                function onCurrentSceneChanged() {
+                                    energyText.text = "⚡ 今日用电 " + myMqtt.getCurrentSceneEnergy().toFixed(2) + " 度"
+                                }
+                            }
+                        }
+
                         // --- 优雅的场景选择器 (精致缩小版) ---
                         ComboBox {
                             id: sceneSelector
@@ -382,7 +403,8 @@ Window {
                                 if (item.hasOwnProperty("brightness")) item.brightness = myMqtt.getDeviceBrightness(myIndex)
                                 if (item.hasOwnProperty("fan"))        item.fan = myMqtt.getDeviceFan(myIndex)
                                 if (item.hasOwnProperty("currentPower"))  item.currentPower = myMqtt.getDevicePowerVal(myIndex)
-                                if (item.hasOwnProperty("todayEnergy"))   item.todayEnergy = myMqtt.getDeviceEnergy(myIndex)
+                                if (item.hasOwnProperty("runTime"))      item.runTime = myMqtt.getDeviceRunTime(myIndex)
+                                if (item.hasOwnProperty("timerRemaining")) item.timerRemaining = myMqtt.getDeviceTimerRemaining(myIndex)
 
                                 console.log("设备加载完成:", item.deviceName, "索引:", myIndex)
                             }
@@ -410,8 +432,10 @@ Window {
                                             targetItem.brightness = Number(value)
                                         } else if (property === "currentPower") {
                                             targetItem.currentPower = value
-                                        } else if (property === "todayEnergy") {
-                                            targetItem.todayEnergy = Number(value)
+                                        } else if (property === "runTime") {
+                                            targetItem.runTime = Number(value)
+                                        } else if (property === "timerRemaining") {
+                                            targetItem.timerRemaining = Number(value)
                                         }
                                     }
                                 }
