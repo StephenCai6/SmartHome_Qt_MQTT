@@ -13,6 +13,8 @@ Window {
     title: qsTr("智能家居控制中心")
     color: "#F0F2F5"
 
+    property int currentPage: 0
+
     Item {
         anchors.fill: parent
         anchors.margins: 20
@@ -72,6 +74,7 @@ Window {
             width: parent.width - 30
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 25
+            visible: currentPage === 0
 
             // --- 顶部状态栏 (Header) ---
             Rectangle {
@@ -451,21 +454,258 @@ Window {
             width: parent.width
             height: 40
             anchors.bottom: parent.bottom
+        }
 
-            Row {
-                anchors.centerIn: parent
-                spacing: 8
+        // 页面显示控制 - 设备管理
+        Item {
+            id: deviceEditPage
+            anchors.fill: parent
+            anchors.bottomMargin: 60
+            visible: currentPage === 1
+
+            Column {
+                anchors.fill: parent
+                topPadding: 20
+                spacing: 20
+
+                Text {
+                    text: "设备管理"
+                    font.pixelSize: 24
+                    font.bold: true
+                    color: "#333"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+
+                Text {
+                    text: "（预留UI，暂不实现功能）"
+                    font.pixelSize: 14
+                    color: "#999"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+            }
+        }
+
+        // 页面显示控制 - 场景管理
+        Item {
+            id: sceneManagerPage
+            anchors.fill: parent
+            anchors.bottomMargin: 60
+            visible: currentPage === 2
+
+            Column {
+                anchors.fill: parent
+                topPadding: 20
+                spacing: 20
+
+                Text {
+                    text: "场景管理"
+                    font.pixelSize: 24
+                    font.bold: true
+                    color: "#333"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+
+                Text {
+                    text: "（预留UI，暂不实现功能）"
+                    font.pixelSize: 14
+                    color: "#999"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+            }
+        }
+
+        // 页面显示控制 - 个人主页
+        Item {
+            id: profilePage
+            anchors.fill: parent
+            anchors.bottomMargin: 60
+            visible: currentPage === 3
+
+            Column {
+                anchors.fill: parent
+                topPadding: 20
+                spacing: 15
+
+                Text {
+                    text: "个人主页"
+                    font.pixelSize: 24
+                    font.bold: true
+                    color: "#333"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                }
+
                 Rectangle {
-                    width: 8; height: 8; radius: 4
-                    color: myMqtt.isConnected ? "#4CAF50" : "#F44336"
-                    OpacityAnimator on opacity {
-                        from: 1.0; to: 0.3; duration: 1500
-                        running: true; loops: Animation.Infinite
+                    width: parent.width - 40
+                    height: 100
+                    radius: 12
+                    color: "white"
+                    anchors.horizontalCenter: parent.horizontalCenter
+
+                    Column {
+                        anchors.fill: parent
+                        anchors.margins: 20
+
+                        Row {
+                            spacing: 15
+
+                            Rectangle {
+                                width: 60
+                                height: 60
+                                radius: 30
+                                color: "#2196F3"
+
+                                Text {
+                                    text: myMqtt.currentUserName.charAt(0).toUpperCase()
+                                    font.pixelSize: 28
+                                    font.bold: true
+                                    color: "white"
+                                    anchors.centerIn: parent
+                                }
+                            }
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+
+                                Text {
+                                    text: myMqtt.currentUserName
+                                    font.pixelSize: 20
+                                    font.bold: true
+                                    color: "#333"
+                                }
+
+                                Text {
+                                    text: "用户"
+                                    font.pixelSize: 14
+                                    color: "#999"
+                                }
+                            }
+                        }
                     }
                 }
+
+                Rectangle {
+                    width: parent.width - 40
+                    height: 60
+                    radius: 12
+                    color: "white"
+                    anchors.horizontalCenter: parent.horizontalCenter
+
+                    Text {
+                        text: "修改密码 >"
+                        font.pixelSize: 16
+                        color: "#333"
+                        anchors.centerIn: parent
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width - 40
+                    height: 60
+                    radius: 12
+                    color: "white"
+                    anchors.horizontalCenter: parent.horizontalCenter
+
+                    Text {
+                        text: "重命名 >"
+                        font.pixelSize: 16
+                        color: "#333"
+                        anchors.centerIn: parent
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width - 40
+                    height: 60
+                    radius: 12
+                    color: "#FF5722"
+                    anchors.horizontalCenter: parent.horizontalCenter
+
+                    Text {
+                        text: "退出登录"
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: "white"
+                        anchors.centerIn: parent
+                    }
+                }
+            }
+        }
+
+        // 底部导航栏
+        Row {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 50
+
+            Rectangle {
+                width: parent.width / 4
+                height: parent.height
+                color: currentPage === 0 ? "#E3F2FD" : "transparent"
+
                 Text {
-                    text: myMqtt.isConnected ? "所有设备已就绪" : "正在尝试连接服务器..."
-                    font.pixelSize: 11; color: "#AAA"
+                    text: "我的设备"
+                    font.pixelSize: 12
+                    color: currentPage === 0 ? "#2196F3" : "#999"
+                    anchors.centerIn: parent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: currentPage = 0
+                }
+            }
+
+            Rectangle {
+                width: parent.width / 4
+                height: parent.height
+                color: currentPage === 1 ? "#E3F2FD" : "transparent"
+
+                Text {
+                    text: "设备管理"
+                    font.pixelSize: 12
+                    color: currentPage === 1 ? "#2196F3" : "#999"
+                    anchors.centerIn: parent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: currentPage = 1
+                }
+            }
+
+            Rectangle {
+                width: parent.width / 4
+                height: parent.height
+                color: currentPage === 2 ? "#E3F2FD" : "transparent"
+
+                Text {
+                    text: "场景管理"
+                    font.pixelSize: 12
+                    color: currentPage === 2 ? "#2196F3" : "#999"
+                    anchors.centerIn: parent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: currentPage = 2
+                }
+            }
+
+            Rectangle {
+                width: parent.width / 4
+                height: parent.height
+                color: currentPage === 3 ? "#E3F2FD" : "transparent"
+
+                Text {
+                    text: "我的"
+                    font.pixelSize: 12
+                    color: currentPage === 3 ? "#2196F3" : "#999"
+                    anchors.centerIn: parent
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: currentPage = 3
                 }
             }
         }
