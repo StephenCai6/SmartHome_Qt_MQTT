@@ -13,18 +13,23 @@ class MqttManager;
 class VoiceManager : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool isAwake READ isAwake NOTIFY awakeChanged)
+    Q_PROPERTY(bool realtimeMode READ realtimeMode NOTIFY realtimeModeChanged)
 
 public:
     explicit VoiceManager(MqttManager *mqtt, QObject *parent = nullptr);
     Q_INVOKABLE void startRecognition();
     Q_INVOKABLE void stopRecognition();
+    Q_INVOKABLE void startRealtimeMode();
+    Q_INVOKABLE void stopRealtimeMode();
 
     bool isAwake() const { return m_isAwake; }
+    bool realtimeMode() const { return m_isRealtimeMode; }
 
 signals:
     void textRecognized(const QString &text);
     void statusChanged(const QString &status);
     void awakeChanged();
+    void realtimeModeChanged();
 
 private slots:
     void onConnected();
@@ -41,6 +46,7 @@ private:
 
     bool m_isAwake = false;
     bool m_isListening = false;
+    bool m_isRealtimeMode = false;
     MqttManager *mqttManager;
 
     QString m_apiKey;

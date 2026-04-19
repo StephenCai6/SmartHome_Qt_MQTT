@@ -70,7 +70,38 @@ void VoiceManager::stopRecognition() {
     qDebug().noquote() << "[系统] 语音已关闭";
 }
 
+void VoiceManager::startRealtimeMode() {
+    if (m_isRealtimeMode) return;
+    
+    m_isRealtimeMode = true;
+    m_isAwake = true;
+    emit realtimeModeChanged();
+    emit awakeChanged();
+    qDebug().noquote() << "[实时模式] 启动持续监听...";
+    
+    startRecognition();
+    emit statusChanged("实时监听中...");
+}
+
+void VoiceManager::stopRealtimeMode() {
+    if (!m_isRealtimeMode) return;
+    
+    m_isRealtimeMode = false;
+    m_isAwake = false;
+    emit realtimeModeChanged();
+    emit awakeChanged();
+    qDebug().noquote() << "[实时模式] 已关闭";
+    
+    stopRecognition();
+}
+
 void VoiceManager::onSilenceTimeout() {
+    if (m_isRealtimeMode) {
+        m_silenceTimer->stop();
+        m_silenceTimer->start();
+        qDebug().noquote() << "[实时模式] 无声音，继续监听...";
+        return;
+    }
     stopRecognition();
 }
 
@@ -176,6 +207,13 @@ void VoiceManager::onTextMessageReceived(const QString &message) {
         
         // 唤醒后回复"在呢"
         qDebug().noquote() << "[小菜]在呢";
+    }
+    
+    // 实时模式下的退出命令
+    if (m_isRealtimeMode && (resultText.contains("退出") || resultText.contains("结束") || resultText.contains("停止监听"))) {
+        stopRealtimeMode();
+        emit statusChanged("离线");
+        return;
     }
 
     // 解析设备控制指令
@@ -462,7 +500,17 @@ void VoiceManager::onTextMessageReceived(const QString &message) {
     }
 
     if (data.value("status").toInt() == 2) {
-        stopRecognition();
+        if (m_isRealtimeMode) {
+            qDebug().noquote() << "[实时模式] 识别完成，继续监听...";
+            emit statusChanged("实时监听中...");
+            m_silenceTimer->stop();
+            m_silenceTimer->start();
+            if (m_webSocket->state() != QAbstractSocket::ConnectedState) {
+                startRecognition();
+            }
+        } else {
+            stopRecognition();
+        }
     }
 }
 
