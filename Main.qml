@@ -263,7 +263,7 @@ Window {
                         Connections {
                             target: voiceManager
                             function onStatusChanged(status) {
-                                if (status === "已停止") {
+                                if (status === "已停止" || status === "离线") {
                                     micIcon.recording = false
                                 }
                             }

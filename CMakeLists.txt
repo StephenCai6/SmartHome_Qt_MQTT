@@ -30,6 +30,11 @@ qt_add_qml_module(appSmartHome_Qt_MQTT
     VERSION 1.0
     QML_FILES
         Main.qml
+        Login.qml
+        DevicePage.qml
+        DeviceEditPage.qml
+        SceneManagerPage.qml
+        ProfilePage.qml
         components/DeviceCard.qml
         components/LightCard.qml
         components/AirCard.qml
