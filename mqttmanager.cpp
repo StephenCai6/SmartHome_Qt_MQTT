@@ -54,10 +54,25 @@ MqttManager::MqttManager(QObject *parent) : QObject(parent)
             userCount++;
         }
 
-        if (userCount == 0) {
-            qDebug() << "!! 警告 !!: 数据库虽然打开了，但 users 表是空的。请检查 DB Browser 是否点击了‘写入更改’。";
+if (userCount == 0) {
+            qDebug() << "!! 警告 !!: 数据库虽然打开了，但 users 表是空的。请检查 DB Browser 是否点击了'写入更改'。";
         }
         qDebug() << "--- [测试结束] 共读取到" << userCount << "条记录 ---";
+
+        // 创建设置表（如果不存在）
+        QSqlQuery settingsQuery(m_db);
+        settingsQuery.exec("CREATE TABLE IF NOT EXISTS app_settings ("
+                        "id INTEGER PRIMARY KEY, "
+                        "realtime_mode INTEGER DEFAULT 1)");
+        if (settingsQuery.exec()) {
+            qDebug() << "[设置表] 创建成功";
+            // 插入默认设置
+            QSqlQuery insertQuery(m_db);
+            insertQuery.exec("INSERT OR IGNORE INTO app_settings (id, realtime_mode) VALUES (1, 1)");
+        } else {
+            qDebug() << "[设置表] 创建失败:" << settingsQuery.lastError().text();
+        }
+        loadSettings();
 
     } else {
         qDebug() << "!! 严重错误 !!: 数据库物理路径连接失败 -" << m_db.lastError().text();
@@ -754,6 +769,33 @@ int MqttManager::getIndexByAlias(const QString &alias) {
 //     }
 //     return "";
 // }
+
+void MqttManager::loadSettings() {
+    QSqlQuery query(m_db);
+    query.exec("SELECT realtime_mode FROM app_settings WHERE id = 1");
+    if (query.next()) {
+        m_realtimeMode = query.value(0).toInt() == 1;
+        qDebug() << "[设置] 实时模式:" << (m_realtimeMode ? "开启" : "关闭");
+    }
+}
+
+void MqttManager::saveSettings() {
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE app_settings SET realtime_mode = :mode WHERE id = 1");
+    query.bindValue(":mode", m_realtimeMode ? 1 : 0);
+    query.exec();
+}
+
+void MqttManager::setRealtimeMode(bool enabled) {
+    m_realtimeMode = enabled;
+    saveSettings();
+    qDebug() << "[设置] 实时模式已设为:" << (enabled ? "开启" : "关闭");
+    emit currentUserNameChanged();
+}
+
+void MqttManager::toggleRealtimeMode() {
+    setRealtimeMode(!m_realtimeMode);
+}
 
 MqttManager::~MqttManager()
 {

@@ -85,6 +85,11 @@ public:
     int currentSceneIndex() const { return m_currentUser.currentSceneIndex; }
     int deviceCount() const;
     QString currentSceneName() const;
+    bool realtimeModeOn() const { return m_realtimeMode; }
+
+    // --- 设置管理 ---
+    Q_INVOKABLE void setRealtimeMode(bool enabled);
+    Q_INVOKABLE void toggleRealtimeMode();
 
     ~MqttManager();
 
@@ -128,12 +133,15 @@ private:
     QTimer *m_energyTimer;
     QDate m_lastDate;
     double m_todayTotalEnergy;  // 今日总用电量 (kWh)
+    bool m_realtimeMode = true;
 
     void initMockDatabase();
     void loadDevicesForCurrentScene();
     void updateMqttSubscription();
     void updateActiveList();
     void saveDeviceToDb(const DeviceInfo &dev);
+    void loadSettings();
+    void saveSettings();
 };
 
 #endif // MQTTMANAGER_H

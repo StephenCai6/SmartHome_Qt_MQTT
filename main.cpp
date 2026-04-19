@@ -20,7 +20,12 @@ int main(int argc, char *argv[])
     MqttManager *mqtt = new MqttManager(&app);
     VoiceManager *voice = new VoiceManager(mqtt, &app);
 
-    // 不自动启动，等待用户点击麦克风
+    // 根据设置自动启动实时模式
+    QTimer::singleShot(500, [&]() {
+        if (mqtt->realtimeModeOn()) {
+            voice->startRealtimeMode();
+        }
+    });
 
     engine.rootContext()->setContextProperty("voiceManager", voice);
     engine.rootContext()->setContextProperty("myMqtt", mqtt);

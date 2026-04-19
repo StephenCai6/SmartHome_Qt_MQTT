@@ -590,6 +590,48 @@ Window {
                     color: "white"
                     anchors.horizontalCenter: parent.horizontalCenter
 
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 20
+                        spacing: 15
+
+                        Text {
+                            text: "实时监听模式"
+                            font.pixelSize: 16
+                            color: "#333"
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Rectangle {
+                            width: 50
+                            height: 30
+                            radius: 15
+                            color: myMqtt.realtimeModeOn ? "#4CAF50" : "#999"
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+
+                            Text {
+                                text: myMqtt.realtimeModeOn ? "开" : "关"
+                                font.pixelSize: 14
+                                color: "white"
+                                anchors.centerIn: parent
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: myMqtt.toggleRealtimeMode()
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width - 40
+                    height: 60
+                    radius: 12
+                    color: "white"
+                    anchors.horizontalCenter: parent.horizontalCenter
+
                     Text {
                         text: "修改密码 >"
                         font.pixelSize: 16
