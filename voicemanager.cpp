@@ -22,17 +22,13 @@ VoiceManager::VoiceManager(MqttManager *mqtt, QObject *parent)
 
     m_silenceTimer = new QTimer(this);
     m_silenceTimer->setSingleShot(true);
-    m_silenceTimer->setInterval(5000);  // 5秒无声音自动停止
+    m_silenceTimer->setInterval(5000);
+    connect(m_silenceTimer, &QTimer::timeout, this, &VoiceManager::onSilenceTimeout);
 
     connect(m_webSocket, &QWebSocket::connected, this, &VoiceManager::onConnected);
     connect(m_webSocket, &QWebSocket::textMessageReceived, this, &VoiceManager::onTextMessageReceived);
     connect(m_webSocket, QOverload<QAbstractSocket::SocketError>::of(&QWebSocket::errorOccurred),
             this, &VoiceManager::onError);
-
-    m_silenceTimer = new QTimer(this);
-    m_silenceTimer->setSingleShot(true);
-    m_silenceTimer->setInterval(5000);
-    connect(m_silenceTimer, &QTimer::timeout, this, &VoiceManager::onSilenceTimeout);
 
     QAudioFormat format;
     format.setSampleRate(16000);
@@ -118,9 +114,15 @@ void VoiceManager::handleAudioData() {
 
     short *samples = reinterpret_cast<short*>(audioData.data());
     int sampleCount = audioData.size() / sizeof(short);
+    qint64 maxSample = 0;
     for (int i = 0; i < sampleCount; ++i) {
-        int val = samples[i] * 2;
-        samples[i] = static_cast<short>(qBound(-32768, val, 32767));
+        maxSample = qMax(maxSample, qAbs(samples[i]));
+    }
+    if (maxSample < 8000) {
+        float gain = 2.0f;
+        for (int i = 0; i < sampleCount; ++i) {
+            samples[i] = static_cast<short>(qBound(-32768, static_cast<int>(samples[i] * gain), 32767));
+        }
     }
 
     QJsonObject subFrame;
