@@ -44,14 +44,17 @@ private:
     QIODevice *m_audioDevice;
     QTimer *m_silenceTimer;
 
-    bool m_isAwake = false;
+bool m_isAwake = false;
     bool m_isListening = false;
     bool m_isRealtimeMode = false;
+    bool m_wakeUpDetected = false;
+    bool m_useRtasr = false;
     MqttManager *mqttManager;
 
     QString m_apiKey;
     QString m_apiSecret;
     QString m_appId;
+    QString m_rtasrApiKey;
 
     QByteArray generateAuthorization();
     QString generateDate();

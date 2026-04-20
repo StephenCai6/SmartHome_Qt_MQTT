@@ -245,7 +245,7 @@ Window {
                             Connections {
                                 target: myMqtt
                                 function onCurrentUserNameChanged() {
-                                    sceneSelector.model = myMqtt.sceneNames()
+                                    sceneSelector.model = myMqtt.sceneNames
                                 }
                             }
                         }
@@ -591,30 +591,35 @@ Window {
                     anchors.horizontalCenter: parent.horizontalCenter
 
                     Row {
-                        anchors.fill: parent
-                        anchors.margins: 20
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        leftPadding: 20
+                        rightPadding: 20
                         spacing: 15
 
                         Text {
                             text: "实时监听模式"
                             font.pixelSize: 16
                             color: "#333"
-                            anchors.verticalCenter: parent.verticalCenter
                         }
 
                         Rectangle {
                             width: 50
                             height: 30
                             radius: 15
-                            color: myMqtt.realtimeModeOn ? "#4CAF50" : "#999"
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.right: parent.right
+                            color: myMqtt.realtimeModeOn ? "#4CAF50" : "#ccc"
 
-                            Text {
-                                text: myMqtt.realtimeModeOn ? "开" : "关"
-                                font.pixelSize: 14
+                            Rectangle {
+                                width: 26
+                                height: 26
+                                radius: 13
                                 color: "white"
-                                anchors.centerIn: parent
+                                x: myMqtt.realtimeModeOn ? 22 : 2
+                                y: 2
+                                Behavior on x {
+                                    NumberAnimation { duration: 200 }
+                                }
                             }
 
                             MouseArea {

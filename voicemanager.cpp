@@ -14,9 +14,10 @@
 VoiceManager::VoiceManager(MqttManager *mqtt, QObject *parent)
     : QObject(parent), mqttManager(mqtt), m_audioDevice(nullptr) {
 
-    m_apiKey = "76a179c9d6d07780e87d78c25c839c32";
+    m_apiKey = "76a179c9d6d07780e87d78c25c839c32";  // 语音听写apiKey
     m_apiSecret = "NjA3Y2Q0MDhlODllMTBmOWQ4ZjdlOTYw";
     m_appId = "17550210";
+    m_rtasrApiKey = "949e5fe64de6263da19692912357635c";  // 实时语音转写apiKey
 
     m_webSocket = new QWebSocket();
 
@@ -39,20 +40,72 @@ VoiceManager::VoiceManager(MqttManager *mqtt, QObject *parent)
 }
 
 void VoiceManager::startRecognition() {
-    if (m_webSocket->state() == QAbstractSocket::ConnectedState) return;
+    // 如果正在监听中就不重复连接
+    if (m_isListening) return;
 
-    QNetworkRequest request(QUrl("wss://iat-api.xfyun.cn/v2/iat"));
-    request.setRawHeader("Host", "iat-api.xfyun.cn");
-    request.setRawHeader("Date", generateDate().toUtf8());
-    request.setRawHeader("Authorization", generateAuthorization());
+    // 实时模式开启时用rtasr，关闭时手动用iat
+    if (m_isRealtimeMode) {
+        m_useRtasr = true;
+    } else {
+        m_useRtasr = false;
+    }
 
-    m_webSocket->open(request);
+    // 根据模式选择不同URL
+    QString wsUrl = m_useRtasr ? "wss://rtasr.xfyun.cn/v1/ws" : "wss://iat-api.xfyun.cn/v2/iat";
+    QString host = m_useRtasr ? "rtasr.xfyun.cn" : "iat-api.xfyun.cn";
+    
+    qDebug().noquote() << "[语音] 使用接口:" << (m_useRtasr ? "rtasr(实时)" : "iat(普通)");
+    
+    if (m_useRtasr) {
+        // rtasr使用URL参数鉴权
+        qint64 now = QDateTime::currentSecsSinceEpoch();
+        QString ts = QString::number(now);
+        
+        // appId + ts concatenation
+        QString baseString = m_appId + ts;
+        qDebug() << "[rtasr] baseString:" << baseString;
+        
+        // MD5
+        QByteArray md5Hash = QCryptographicHash::hash(baseString.toUtf8(), QCryptographicHash::Md5).toHex();
+        qDebug() << "[rtasr] md5:" << md5Hash.toHex();
+        
+        // HMAC-SHA1 with apiKey as key
+        QByteArray hmac = QMessageAuthenticationCode::hash(
+            md5Hash,
+            m_rtasrApiKey.toUtf8(),
+            QCryptographicHash::Sha1
+        );
+        QString signa = hmac.toBase64();
+        qDebug() << "[rtasr] signa raw:" << signa;
+        
+        // 手动URL编码: + -> %2B, / -> %2F, = -> %3D
+        QString signaEncoded = signa;
+        signaEncoded.replace("+", "%2B");
+        signaEncoded.replace("/", "%2F");
+        signaEncoded.replace("=", "%3D");
+        qDebug() << "[rtasr] signa encoded:" << signaEncoded;
+        
+        QString fullUrl = "wss://rtasr.xfyun.cn/v1/ws?appid=" + m_appId + "&ts=" + ts + "&signa=" + signaEncoded;
+        qDebug().noquote() << "[rtasr] URL:" << fullUrl;
+        
+        // 使用StrictMode避免额外编码
+        QUrl url(fullUrl, QUrl::StrictMode);
+        m_webSocket->open(url);
+    } else {
+        // iat使用HTTP头鉴权
+        QNetworkRequest request{QUrl(wsUrl)};
+        request.setRawHeader("Host", host.toUtf8());
+        request.setRawHeader("Date", generateDate().toUtf8());
+        request.setRawHeader("Authorization", generateAuthorization());
+        m_webSocket->open(request);
+    }
     m_isListening = true;
     emit awakeChanged();
-    emit statusChanged("正在录音...");
+    emit statusChanged(m_useRtasr ? "实时监听中..." : "正在录音...");
 
-    // 30秒超时强制停止
-    QTimer::singleShot(30000, this, [this]() {
+    // rtasr是持续监听，iat是30秒超时
+    int timeout = m_useRtasr ? 60000 : 30000;
+    QTimer::singleShot(timeout, this, [this]() {
         if (m_isListening) {
             stopRecognition();
         }
@@ -75,9 +128,10 @@ void VoiceManager::startRealtimeMode() {
     
     m_isRealtimeMode = true;
     m_isAwake = true;
+    m_useRtasr = true;  // 使用rtasr接口
     emit realtimeModeChanged();
     emit awakeChanged();
-    qDebug().noquote() << "[实时模式] 启动持续监听...";
+    qDebug().noquote() << "[实时模式] 启动持续监听(使用rtasr接口)...";
     
     startRecognition();
     emit statusChanged("实时监听中...");
@@ -88,6 +142,7 @@ void VoiceManager::stopRealtimeMode() {
     
     m_isRealtimeMode = false;
     m_isAwake = false;
+    m_useRtasr = false;  // 恢复使用iat接口
     emit realtimeModeChanged();
     emit awakeChanged();
     qDebug().noquote() << "[实时模式] 已关闭";
@@ -99,33 +154,54 @@ void VoiceManager::onSilenceTimeout() {
     if (m_isRealtimeMode) {
         m_silenceTimer->stop();
         m_silenceTimer->start();
-        qDebug().noquote() << "[实时模式] 无声音，继续监听...";
         return;
     }
     stopRecognition();
 }
 
 void VoiceManager::onConnected() {
+    qDebug().noquote() << "[语音] 连接成功，发送业务参数...";
+    
     QJsonObject frame;
     QJsonObject common;
     common.insert("app_id", m_appId);
 
-    QJsonObject business;
-    business.insert("language", "zh_cn");
-    business.insert("domain", "iat");
-    business.insert("accent", "mandarin");
-    business.insert("vinfo", 1);
-    business.insert("vad_eos", 2000);
+    if (m_useRtasr) {
+        // rtasr参数 - 需要和Python示例一样！
+        QJsonObject business;
+        business.insert("language", "zh_cn");
+        business.insert("domain", "iat");
+        business.insert("accent", "mandarin");
+        business.insert("vad_eos", 3000);
 
-    QJsonObject data;
-    data.insert("status", 0);
-    data.insert("format", "audio/L16;rate=16000");
-    data.insert("encoding", "raw");
-    data.insert("audio", "");
+        QJsonObject data;
+        data.insert("status", 0);
+        data.insert("format", "audio/L16;rate=16000");
+        data.insert("encoding", "raw");
+        data.insert("audio", "");
 
+        frame.insert("business", business);
+        frame.insert("data", data);
+    } else {
+        // iat参数
+        QJsonObject business;
+        business.insert("language", "zh_cn");
+        business.insert("domain", "iat");
+        business.insert("accent", "mandarin");
+        business.insert("vinfo", 1);
+        business.insert("vad_eos", 2000);
+
+        QJsonObject data;
+        data.insert("status", 0);
+        data.insert("format", "audio/L16;rate=16000");
+        data.insert("encoding", "raw");
+        data.insert("audio", "");
+
+        frame.insert("business", business);
+        frame.insert("data", data);
+    }
+    
     frame.insert("common", common);
-    frame.insert("business", business);
-    frame.insert("data", data);
     m_webSocket->sendTextMessage(QJsonDocument(frame).toJson(QJsonDocument::Compact));
 
     m_audioDevice = m_audioSource->start();
@@ -143,6 +219,7 @@ void VoiceManager::handleAudioData() {
     m_silenceTimer->stop();
     m_silenceTimer->start();
 
+    // 音量放大
     short *samples = reinterpret_cast<short*>(audioData.data());
     int sampleCount = audioData.size() / sizeof(short);
     qint64 maxSample = 0;
@@ -156,56 +233,111 @@ void VoiceManager::handleAudioData() {
         }
     }
 
-    QJsonObject subFrame;
-    QJsonObject subData;
-    subData.insert("status", 1);
-    subData.insert("format", "audio/L16;rate=16000");
-    subData.insert("encoding", "raw");
-    subData.insert("audio", QString(audioData.toBase64()));
+    // 分模式发送
+    if (m_useRtasr) {
+        // RTASR：直接发二进制
+        m_webSocket->sendBinaryMessage(audioData);
+    } else {
+        // IAT：发JSON+Base64
+        QJsonObject subFrame;
+        QJsonObject subData;
+        subData.insert("status", 1);
+        subData.insert("format", "audio/L16;rate=16000");
+        subData.insert("encoding", "raw");
+        subData.insert("audio", QString(audioData.toBase64()));
 
-    subFrame.insert("data", subData);
-    m_webSocket->sendTextMessage(QJsonDocument(subFrame).toJson(QJsonDocument::Compact));
+        subFrame.insert("data", subData);
+        m_webSocket->sendTextMessage(QJsonDocument(subFrame).toJson(QJsonDocument::Compact));
+    }
 }
 
 void VoiceManager::onTextMessageReceived(const QString &message) {
+    qDebug().noquote() << "[讯飞] 收到消息:" << message.left(500);
+    
     QJsonDocument doc = QJsonDocument::fromJson(message.toUtf8());
     QJsonObject root = doc.object();
-    QJsonObject data = root.value("data").toObject();
-    QJsonArray ws = data.value("result").toObject().value("ws").toArray();
-
+    
+    // 检查action
+    QString action = root.value("action").toString();
+    if (action == "error") {
+        qDebug().noquote() << "[实时模式] 识别出错";
+        return;
+    }
+    if (action == "started") {
+        qDebug().noquote() << "[实时模式] 已启动";
+        return;
+    }
+    
+// 检查action，确保有结果
+    if (action != "result") return;
+    
+    QString dataStr = root.value("data").toString();
+    QJsonDocument doc2 = QJsonDocument::fromJson(dataStr.toUtf8());
+    QJsonObject dataObj = doc2.object();
+    QJsonObject cn = dataObj.value("cn").toObject();
+    QJsonObject st = cn.value("st").toObject();
+    QJsonArray rt = st.value("rt").toArray();
+    
+    if (rt.isEmpty()) {
+        qDebug().noquote() << "[实时模式] 无识别结果，rt为空";
+        return;
+    }
+    
     QString resultText = "";
-    for (int i = 0; i < ws.size(); ++i) {
-        QJsonArray cw = ws[i].toObject().value("cw").toArray();
-        for (int j = 0; j < cw.size(); ++j) {
-            resultText += cw[j].toObject().value("w").toString();
+    for (int i = 0; i < rt.size(); ++i) {
+        QJsonArray ws = rt[i].toObject().value("ws").toArray();
+        for (int j = 0; j < ws.size(); ++j) {
+            QJsonArray cw = ws[j].toObject().value("cw").toArray();
+            for (int k = 0; k < cw.size(); ++k) {
+                resultText += cw[k].toObject().value("w").toString();
+            }
         }
     }
 
     if (resultText.isEmpty()) return;
     qDebug().noquote() << "[用户]" << resultText;
 
-    // 检查是否包含唤醒词
+    // 提取唤醒词
     bool isWakeUp = resultText.contains("小菜") || resultText.contains("小才") || resultText.contains("小蔡");
     
+    // 实时模式：识别到小菜后继续监听，不立即重连
+    if (m_isRealtimeMode) {
+        qDebug().noquote() << "[实时模式] 收到消息:" << resultText;
+        
+        if (isWakeUp && !m_wakeUpDetected) {
+            // 第一次识别到唤醒词
+            m_wakeUpDetected = true;
+            qDebug().noquote() << "[小菜]在呢";
+            emit statusChanged("在呢");
+            return;
+        } else if (m_wakeUpDetected && !resultText.isEmpty()) {
+            // 已经唤醒过，收到指令 → 执行并继续监听
+            qDebug().noquote() << "[实时模式] 执行命令:" << resultText;
+            // 这里会调用设备控制逻辑
+            // 执行完后继续监听，不重连
+            return;
+        }
+        // 没唤醒就不理
+        return;
+    }
+    
+    // 手动模式：检查唤醒词
     if (isWakeUp) {
         // 删除唤醒词，保留剩余指令
         resultText.remove("小菜");
         resultText.remove("小才");
         resultText.remove("小蔡");
-        // 清理标点符号和空格
         resultText = resultText.trimmed();
         resultText.remove(",");
         resultText.remove("，");
         resultText.remove("。");
         resultText.remove(".");
         
-        // 如果只是唤醒词，没有指令
         if (resultText.isEmpty()) {
             qDebug().noquote() << "[小菜]在呢";
             return;
         }
         
-        // 唤醒后回复"在呢"
         qDebug().noquote() << "[小菜]在呢";
     }
     
@@ -235,7 +367,7 @@ void VoiceManager::onTextMessageReceived(const QString &message) {
     if (targetIndex == -1) {
         reply = "未找到相关设备";
         qDebug().noquote() << "[小菜]" << reply;
-        stopRecognition();
+        if (!m_isRealtimeMode) stopRecognition();
         return;
     }
 
@@ -499,16 +631,14 @@ void VoiceManager::onTextMessageReceived(const QString &message) {
         qDebug().noquote() << "[小菜]未理解指令";
     }
 
-    if (data.value("status").toInt() == 2) {
-        if (m_isRealtimeMode) {
-            qDebug().noquote() << "[实时模式] 识别完成，继续监听...";
-            emit statusChanged("实时监听中...");
-            m_silenceTimer->stop();
-            m_silenceTimer->start();
-            if (m_webSocket->state() != QAbstractSocket::ConnectedState) {
-                startRecognition();
-            }
-        } else {
+    // 检查status需要用root里的data
+    if (!m_useRtasr && root.value("data").toObject().value("status").toInt() == 2) {
+        if (m_isRealtimeMode && m_wakeUpDetected) {
+            m_wakeUpDetected = false;
+            qDebug().noquote() << "[实时模式] 立即重连...";
+            stopRecognition();
+            QTimer::singleShot(100, this, [this]() { startRecognition(); });
+        } else if (!m_isRealtimeMode) {
             stopRecognition();
         }
     }
@@ -517,7 +647,11 @@ void VoiceManager::onTextMessageReceived(const QString &message) {
 void VoiceManager::onError(QAbstractSocket::SocketError error) {
     qDebug() << "WebSocket错误:" << error << m_webSocket->errorString();
     emit statusChanged("连接错误");
-    stopRecognition();
+    if (m_isRealtimeMode) {
+        QTimer::singleShot(500, this, [this]() { startRecognition(); });
+    } else {
+        stopRecognition();
+    }
 }
 
 QString VoiceManager::generateDate() {
@@ -528,9 +662,11 @@ QString VoiceManager::generateDate() {
 }
 
 QByteArray VoiceManager::generateAuthorization() {
-    QString host = "iat-api.xfyun.cn";
+    // iat用/v2/iat，rtasr用/v1/ws
+    QString path = m_useRtasr ? "/v1/ws" : "/v2/iat";
+    QString host = m_useRtasr ? "rtasr.xfyun.cn" : "iat-api.xfyun.cn";
     QString date = generateDate();
-    QString requestLine = "GET /v2/iat HTTP/1.1";
+    QString requestLine = QString("GET %1 HTTP/1.1").arg(path);
 
     QString signatureOrigin = QString("host: %1\ndate: %2\n%3").arg(host, date, requestLine);
     QByteArray hmac = QMessageAuthenticationCode::hash(
