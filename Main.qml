@@ -42,7 +42,7 @@ Window {
                     spacing: 4
                     Text { text: "我的家居"; font.pixelSize: 28; font.bold: true; color: "#1A1A1A" }
                     Text {
-                        text: myMqtt.currentSceneName === "全部" ? "全部设备" : "当前: " + myMqtt.currentSceneName
+                        text: "当前有" + myMqtt.getRunningDeviceCount() + "个设备在运行"
                         font.pixelSize: 12; color: "#A0AEC0"
                     }
                 }

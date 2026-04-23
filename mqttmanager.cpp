@@ -957,6 +957,30 @@ double MqttManager::getTodayTotalEnergy() {
     return m_todayTotalEnergy;
 }
 
+int MqttManager::getRunningDeviceCount() {
+    int hIdx = m_currentUser.currentHomeIndex;
+    if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return 0;
+    const auto &home = m_currentUser.homes[hIdx];
+    int count = 0;
+    int sIdx = m_currentUser.currentSceneIndex;
+
+    if (sIdx == -1) {
+        for (const auto &scene : home.scenes) {
+            for (const auto &dev : scene.devices) {
+                if (dev.settings.value("power", 0).toInt() == 1) count++;
+            }
+        }
+    } else {
+        if (sIdx >= 0 && sIdx < home.scenes.size()) {
+            for (const auto &dev : home.scenes[sIdx].devices) {
+                if (dev.settings.value("power", 0).toInt() == 1) count++;
+            }
+        }
+        return count;
+    }
+    return count;
+}
+
 double MqttManager::getCurrentSceneEnergy() {
     int hIdx = m_currentUser.currentHomeIndex;
     int sIdx = m_currentUser.currentSceneIndex;
