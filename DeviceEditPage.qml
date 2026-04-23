@@ -87,6 +87,8 @@ Item {
             ListView {
                 id: sceneTabEdit
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
+                currentIndex: 0
+                leftMargin: 20
                 model: ["全部"].concat(myMqtt.sceneNames)
                 delegate: Text {
                     text: modelData
@@ -111,7 +113,10 @@ Item {
         // 3. 设备列表
         Flickable {
             Layout.fillWidth: true; Layout.fillHeight: true
-            contentWidth: root.width; clip: true
+            contentWidth: root.width
+            contentHeight: deviceGrid.height
+            clip: true
+            interactive: true
 
             Grid {
                 id: deviceGrid

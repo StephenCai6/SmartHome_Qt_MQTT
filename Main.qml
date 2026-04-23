@@ -169,6 +169,7 @@ ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
                 currentIndex: 0
+                leftMargin: 30
 
                 // --- 修改点 1: 在模型前插入"全部"选项 ---
                 model: ["全部"].concat(myMqtt.sceneNames)
