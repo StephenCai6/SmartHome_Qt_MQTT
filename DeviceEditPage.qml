@@ -7,6 +7,10 @@ Item {
     id: root
     anchors.fill: parent
 
+    Component.onCompleted: {
+        myMqtt.currentSceneIndex = -1
+    }
+
     // --- 逻辑配置 ---
     property var editDeviceIndex: -1
     property var deviceTypes: ["AC", "Light", "Curtain", "Plug", "SensorTempHumi", "TV", "Lock"]
