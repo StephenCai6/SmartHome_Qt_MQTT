@@ -267,7 +267,7 @@ ListView {
                             Connections {
                                 target: myMqtt
                                 function onDeviceDataChanged(targetIndex, property, value) {
-                                    if (targetIndex === deviceIdx && deviceLoader.item) {
+                                    if (targetIndex === deviceLoader.deviceIdx && deviceLoader.item) {
                                         let targetItem = deviceLoader.item;
                                         if (property === "power") targetItem.power = Number(value)
                                         else if (property === "temp") targetItem.temp = Number(value)
