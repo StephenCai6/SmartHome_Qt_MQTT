@@ -572,9 +572,9 @@ void MqttManager::loadAllDevicesForCurrentHome() {
 void MqttManager::setCurrentHomeIndex(int index) {
     if (index < 0 || index >= m_currentUser.homes.size()) return;
     m_currentUser.currentHomeIndex = index;
-    m_currentUser.currentSceneIndex = 0;
+    m_currentUser.currentSceneIndex = -1;
 
-    loadDevicesForCurrentScene();
+    loadAllDevicesForCurrentHome();
     updateMqttSubscription();
 
     emit currentHomeChanged();
@@ -589,15 +589,14 @@ void MqttManager::setCurrentSceneIndex(int index) {
     auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
     if (home.scenes.isEmpty()) return;
 
-    // 如果是 -1 (全部模式)，不做边界检查
-    if (index != -1 && (index < 0 || index >= home.scenes.size())) return;
-
-    m_currentUser.currentSceneIndex = index;
-
     if (index == -1) {
+        m_currentUser.currentSceneIndex = -1;
         loadAllDevicesForCurrentHome();
-    } else {
+    } else if (index >= 0 && index < home.scenes.size()) {
+        m_currentUser.currentSceneIndex = index;
         loadDevicesForCurrentScene();
+    } else {
+        return;
     }
     updateMqttSubscription();
 

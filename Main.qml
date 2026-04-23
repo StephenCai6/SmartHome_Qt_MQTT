@@ -165,11 +165,12 @@ Window {
             anchors.top: headerArea.bottom; anchors.topMargin: 15
             visible: currentPage === 0
 
-            ListView {
+ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
+                currentIndex: 0
 
-                // --- 修改点 1: 在模型前插入“全部”选项 ---
+                // --- 修改点 1: 在模型前插入"全部"选项 ---
                 model: ["全部"].concat(myMqtt.sceneNames)
 
                 delegate: Text {
