@@ -521,6 +521,54 @@ void MqttManager::loadDevicesForCurrentScene() {
     }
 }
 
+void MqttManager::loadAllDevicesForCurrentHome() {
+    if (m_currentUser.homes.isEmpty()) return;
+    int hIdx = m_currentUser.currentHomeIndex;
+    if (hIdx < 0 || hIdx >= m_currentUser.homes.size()) return;
+    auto &home = m_currentUser.homes[hIdx];
+    if (home.scenes.isEmpty()) return;
+
+    for (int s = 0; s < home.scenes.size(); ++s) {
+        auto &scene = home.scenes[s];
+        QString sid = scene.sceneId;
+        QSqlQuery query(m_db);
+        query.prepare("SELECT deviceId, alias, type, location, setting FROM devices WHERE sceneId = :sid AND type != 'Plug'");
+        query.bindValue(":sid", sid);
+
+        if (query.exec()) {
+            while (query.next()) {
+                QString did = query.value("deviceId").toString();
+
+                bool exists = false;
+                for (const auto &existingDev : scene.devices) {
+                    if (existingDev.deviceId == did) {
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (!exists) {
+                    DeviceInfo dev;
+                    dev.deviceId = did;
+                    dev.alias = query.value("alias").toString();
+                    dev.type = query.value("type").toString();
+                    dev.location = query.value("location").toString();
+                    dev.homeId = home.homeId;
+                    dev.sceneId = sid;
+
+                    QString jsonStr = query.value("setting").toString();
+                    dev.settings = QJsonDocument::fromJson(jsonStr.toUtf8()).toVariant().toMap();
+
+                    scene.devices << dev;
+                }
+            }
+        }
+    }
+
+    qDebug() << "【全部】模式: 已加载大场景 [" << home.homeName << "] 下所有 " << home.scenes.size() << " 个小场景的设备";
+    emit deviceListChanged();
+}
+
 void MqttManager::setCurrentHomeIndex(int index) {
     if (index < 0 || index >= m_currentUser.homes.size()) return;
     m_currentUser.currentHomeIndex = index;
@@ -539,13 +587,21 @@ void MqttManager::setCurrentSceneIndex(int index) {
     if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return;
 
     auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
-    if (index < 0 || index >= home.scenes.size()) return;
+    if (home.scenes.isEmpty()) return;
+
+    // 如果是 -1 (全部模式)，不做边界检查
+    if (index != -1 && (index < 0 || index >= home.scenes.size())) return;
+
     m_currentUser.currentSceneIndex = index;
 
-    loadDevicesForCurrentScene();
+    if (index == -1) {
+        loadAllDevicesForCurrentHome();
+    } else {
+        loadDevicesForCurrentScene();
+    }
     updateMqttSubscription();
 
-emit currentSceneChanged();
+    emit currentSceneChanged();
     emit deviceListChanged();
 }
 
@@ -637,14 +693,34 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     int sIdx = m_currentUser.currentSceneIndex;
     if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return;
     auto &home = m_currentUser.homes[hIdx];
-    if (home.scenes.isEmpty() || sIdx < 0 || sIdx >= home.scenes.size()) return;
-    if (index < 0 || index >= home.scenes[sIdx].devices.size()) return;
+    if (home.scenes.isEmpty()) return;
 
-    DeviceInfo &dev = home.scenes[sIdx].devices[index];
+    DeviceInfo *devPtr = nullptr;
+    QString targetSceneAlias;
+
+    // 支持"全部"模式：遍历所有场景找设备
+    if (sIdx == -1) {
+        int globalIdx = index;
+        for (int s = 0; s < home.scenes.size(); ++s) {
+            if (globalIdx < home.scenes[s].devices.size()) {
+                devPtr = &home.scenes[s].devices[globalIdx];
+                targetSceneAlias = home.scenes[s].alias;
+                break;
+            }
+            globalIdx -= home.scenes[s].devices.size();
+        }
+    } else {
+        if (sIdx < 0 || sIdx >= home.scenes.size()) return;
+        if (index < 0 || index >= home.scenes[sIdx].devices.size()) return;
+        devPtr = &home.scenes[sIdx].devices[index];
+        targetSceneAlias = home.scenes[sIdx].alias;
+    }
+
+    if (!devPtr) return;
+    DeviceInfo &dev = *devPtr;
 
     // 1. 发送 MQTT - 格式: userId/homeAlias/sceneAlias/deviceId/property
-    // deviceId = 1001_home_living_light01, homeAlias = home, sceneAlias = living
-    QString topic = QString("%1/%2/%3/%4/%5").arg(m_currentUser.userId, home.alias, home.scenes[sIdx].alias, dev.deviceId, property);
+    QString topic = QString("%1/%2/%3/%4/%5").arg(m_currentUser.userId, home.alias, targetSceneAlias, dev.deviceId, property);
     qDebug() << "发送控制指令 -> Topic:" << topic << "Value:" << value;
     m_client->publish(topic, value.toString().toUtf8());
 
@@ -652,26 +728,21 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     dev.settings[property] = value;
     emit deviceDataChanged(index, property, value);
 
-    // --- 【新增逻辑】：维护活跃计费清单 ---
+    // --- 【更新逻辑】：维护活跃计费清单
     if (dev.type == "Plug" && property == "power") {
         if (value.toInt() == 1) {
-            // 开机：加入清单，定时器开始累加运行时间
-            m_activePlugs.insert(qMakePair(sIdx, index));
             qDebug() << "插座已开机，加入运行清单";
-            // 重置运行时间
             dev.settings["runTime"] = 0;
             dev.settings["timerDuration"] = 0;
             dev.settings["timerRemaining"] = 0;
             emit deviceDataChanged(index, "runTime", 0);
             emit deviceDataChanged(index, "timerRemaining", 0);
         } else {
-            // 关机：移出清单，停止计算，并立即保存
-            m_activePlugs.remove(qMakePair(sIdx, index));
             qDebug() << "插座已关机，停止运行";
-            // 关机时立即保存数据
             saveDeviceToDb(dev);
-            qDebug() << "插座已保存数据到数据库";
         }
+        // "全部"模式下重新生成活跃清单
+        updateActiveList();
     }
     // ------------------------------------
 
@@ -739,14 +810,30 @@ void MqttManager::saveDeviceToDb(const DeviceInfo &dev) {
 }
 
 // --- 属性提取接口 (带索引检查宏) ---
+// 支持"全部"模式(index==-1)：从所有场景收集设备
 #define DEV_CHECK(idx, val) \
 int hIdx = m_currentUser.currentHomeIndex; \
 int sIdx = m_currentUser.currentSceneIndex; \
 if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return val; \
 const HomeInfo &home = m_currentUser.homes[hIdx]; \
-if (home.scenes.isEmpty() || sIdx < 0 || sIdx >= home.scenes.size()) return val; \
-if (idx < 0 || idx >= home.scenes[sIdx].devices.size()) return val; \
-const DeviceInfo &dev = home.scenes[sIdx].devices[idx];
+if (home.scenes.isEmpty()) return val; \
+int globalIdx = idx; \
+const DeviceInfo *devPtr = nullptr; \
+if (sIdx == -1) { \
+    for (const auto &sc : home.scenes) { \
+        if (globalIdx < sc.devices.size()) { \
+            devPtr = &sc.devices[globalIdx]; \
+            break; \
+        } \
+        globalIdx -= sc.devices.size(); \
+    } \
+    if (!devPtr) return val; \
+} else { \
+    if (sIdx < 0 || sIdx >= home.scenes.size()) return val; \
+    if (idx < 0 || idx >= home.scenes[sIdx].devices.size()) return val; \
+    devPtr = &home.scenes[sIdx].devices[idx]; \
+} \
+const DeviceInfo &dev = *devPtr;
 
 QString  MqttManager::getDeviceType(int index) {
     DEV_CHECK(index, "")
@@ -766,7 +853,17 @@ int MqttManager::deviceCount() const {
     int sIdx = m_currentUser.currentSceneIndex;
     if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return 0;
     const auto &home = m_currentUser.homes[hIdx];
-    if (home.scenes.isEmpty() || sIdx < 0 || sIdx >= home.scenes.size()) return 0;
+    if (home.scenes.isEmpty()) return 0;
+
+    // "全部"模式：统计所有场景的设备总数
+    if (sIdx == -1) {
+        int total = 0;
+        for (const auto &scene : home.scenes) {
+            total += scene.devices.size();
+        }
+        return total;
+    }
+    if (sIdx < 0 || sIdx >= home.scenes.size()) return 0;
     return home.scenes[sIdx].devices.size();
 }
 
@@ -781,6 +878,7 @@ QString MqttManager::currentSceneName() const {
     if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
     const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
     if (home.scenes.isEmpty()) return "";
+    if (m_currentUser.currentSceneIndex == -1) return "全部";
     if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return "";
     return home.scenes[m_currentUser.currentSceneIndex].sceneName;
 }
@@ -901,14 +999,21 @@ void MqttManager::updateMqttSubscription() {
 
     const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
     if (home.scenes.isEmpty()) return;
-    if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return;
 
     if (!m_currentSubscription.isEmpty()) m_client->unsubscribe(m_currentSubscription);
 
-    QString homeAlias = home.alias;
-    QString sceneAlias = home.scenes[m_currentUser.currentSceneIndex].alias;
-    m_currentSubscription = QString("%1/%2/%3/#").arg(m_currentUser.userId, homeAlias, sceneAlias);
-    qDebug() << "订阅Topic:" << m_currentSubscription;
+    // 如果是"全部"模式 (currentSceneIndex == -1)，订阅整个大场景
+    if (m_currentUser.currentSceneIndex == -1) {
+        QString allTopic = QString("%1/%2/#").arg(m_currentUser.userId, home.alias);
+        m_currentSubscription = allTopic;
+        qDebug() << "【全部】模式，订阅Topic:" << allTopic;
+    } else {
+        // 单场景订阅
+        if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return;
+        QString sceneAlias = home.scenes[m_currentUser.currentSceneIndex].alias;
+        m_currentSubscription = QString("%1/%2/%3/#").arg(m_currentUser.userId, home.alias, sceneAlias);
+        qDebug() << "订阅Topic:" << m_currentSubscription;
+    }
     m_client->subscribe(m_currentSubscription);
 }
 

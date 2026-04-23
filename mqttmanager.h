@@ -178,6 +178,7 @@ private:
 
     void initMockDatabase();
     void loadDevicesForCurrentScene();
+    void loadAllDevicesForCurrentHome();
     void updateMqttSubscription();
     void updateActiveList();
     void saveDeviceToDb(const DeviceInfo &dev);
