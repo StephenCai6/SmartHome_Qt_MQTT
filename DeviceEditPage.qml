@@ -80,7 +80,35 @@ Item {
             }
         }
 
-        // 2. 设备列表
+        // 2. 场景选择栏
+        Item {
+            Layout.fillWidth: true; height: 45
+
+            ListView {
+                id: sceneTabEdit
+                anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
+                model: ["全部"].concat(myMqtt.sceneNames)
+                delegate: Text {
+                    text: modelData
+                    font.pixelSize: sceneTabEdit.currentIndex === index ? 18 : 16
+                    font.bold: sceneTabEdit.currentIndex === index
+                    color: sceneTabEdit.currentIndex === index ? "#1A202C" : "#A0AEC0"
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            sceneTabEdit.currentIndex = index
+                            if (index === 0) {
+                                myMqtt.currentSceneIndex = -1
+                            } else {
+                                myMqtt.currentSceneIndex = index - 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 设备列表
         Flickable {
             Layout.fillWidth: true; Layout.fillHeight: true
             contentWidth: root.width; clip: true
