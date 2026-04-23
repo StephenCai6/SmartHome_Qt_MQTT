@@ -27,103 +27,92 @@ Window {
         anchors.leftMargin: 28; anchors.rightMargin: 28
         anchors.topMargin: 20
 
-        // 1. 顶部标题区域 - 固定高度 60
+        // 1. 顶部标题区域 - 固定高度 110
         Item {
             id: headerArea
             width: parent.width
-            height: 60
+            height: 110
             visible: currentPage === 0
 
-            Text {
-                text: "我的家居"
-                font.pixelSize: 32; font.bold: true; color: "#1A202C"
-                anchors.verticalCenter: parent.verticalCenter
-            }
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 25; anchors.rightMargin: 25
 
-            // 麦克风
-            // Rectangle {
-            //     width: 48; height: 48; radius: 24
-            //     color: voiceManager.isListening ? "#FEE2E2" : "#FFFFFF"
-            //     anchors.right: parent.right
-            //     anchors.verticalCenter: parent.verticalCenter
-            //     Text { text: "🎤"; font.pixelSize: 22; anchors.centerIn: parent }
-            //     MouseArea {
-            //         anchors.fill: parent
-            //         onPressed: voiceManager.startListening()
-            //         onReleased: voiceManager.stopListening()
-            //     }
-            // }
-            // 圆形麦克风按钮 UI + 完整语音逻辑
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 60; height: 60
-                color: "transparent"
-                anchors.right: parent.right
-
-                // 用于观察 voiceManager 状态的连接
-                Connections {
-                    target: voiceManager
-                    function onStatusChanged(status) {
-                        if (status === "已停止") {
-                            micIcon.recording = false
-                        }
+                ColumnLayout {
+                    spacing: 4
+                    Text { text: "我的家居"; font.pixelSize: 28; font.bold: true; color: "#1A1A1A" }
+                    Text {
+                        text: myMqtt.currentSceneName === "全部" ? "全部设备" : "当前: " + myMqtt.currentSceneName
+                        font.pixelSize: 12; color: "#A0AEC0"
                     }
                 }
 
-                Column {
-                    anchors.centerIn: parent
-                    spacing: 4
+                Item { Layout.fillWidth: true }
 
-                    Image {
-                        id: micIcon
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: 32; height: 32
-                        fillMode: Image.PreserveAspectFit
+                // 圆形麦克风按钮
+                Rectangle {
+                    Layout.preferredWidth: 60; Layout.preferredHeight: 60
+                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                    color: "transparent"
 
-                        source: recording ? "icons/mic_on.svg" : "icons/mic_off.svg"
-
-                        // 增加简单的颜色渐变，让它看起来更高级
-                        ColorOverlay {
-                            anchors.fill: parent
-                            source: micIcon
-                            color: micIcon.recording ? "#4CAF50" : "#666666" // 绿:正在录音，灰:闲置
-                            antialiasing: true
-                        }
-
-                        // 自定义属性，用于跟踪录音状态
-                        property bool recording: false
-
-                        // 增加点击手势
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-
-                            onClicked: {
-                                if(!micIcon.recording) {
-                                    console.log("QML: 开启语音...")
-                                    voiceManager.startRecognition()
-                                    micIcon.recording = true // 点击后立刻切换图标状态，给用户即时反馈
-                                } else {
-                                    console.log("QML: 主动停止语音录制...")
-                                    voiceManager.stopRecognition()
-                                    micIcon.recording = false
-                                }
+                    // 用于观察 voiceManager 状态的连接
+                    Connections {
+                        target: voiceManager
+                        function onStatusChanged(status) {
+                            if (status === "已停止") {
+                                micIcon.recording = false
                             }
                         }
                     }
 
-                    // 可选：在图标下方保留一个非常淡的文本提示
-                    Text {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: micIcon.recording ? "正在听..." : "离线"
-                        font.pixelSize: 10
-                        color: micIcon.recording ? "#4CAF50" : "#999999"
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        Image {
+                            id: micIcon
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 32; height: 32
+                            fillMode: Image.PreserveAspectFit
+
+                            source: recording ? "icons/mic_on.svg" : "icons/mic_off.svg"
+
+                            ColorOverlay {
+                                anchors.fill: parent
+                                source: micIcon
+                                color: micIcon.recording ? "#4CAF50" : "#666666"
+                                antialiasing: true
+                            }
+
+                            property bool recording: false
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+
+                                onClicked: {
+                                    if(!micIcon.recording) {
+                                        voiceManager.startRecognition()
+                                        micIcon.recording = true
+                                    } else {
+                                        voiceManager.stopRecognition()
+                                        micIcon.recording = false
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: micIcon.recording ? "正在听..." : "离线"
+                            font.pixelSize: 10
+                            color: micIcon.recording ? "#4CAF50" : "#999999"
+                        }
                     }
                 }
             }
         }
 
-        // 2. 场景切换栏 - 紧跟标题，固定高度 45
+        // 2. 场景栏
         // Item {
         //     id: sceneArea
         //     width: parent.width
@@ -169,7 +158,7 @@ ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
                 currentIndex: 0
-                leftMargin: 30
+                leftMargin: 25
 
                 // --- 修改点 1: 在模型前插入"全部"选项 ---
                 model: ["全部"].concat(myMqtt.sceneNames)
