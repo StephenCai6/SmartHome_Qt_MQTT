@@ -40,6 +40,9 @@ qt_add_qml_module(appSmartHome_Qt_MQTT
         components/AirCard.qml
         components/CurtainCard.qml
         components/PlugCard.qml
+        components/SensorCard.qml
+        components/TVCard.qml
+        components/LockCard.qml
 
         icons/mic_on.svg
         icons/mic_off.svg
