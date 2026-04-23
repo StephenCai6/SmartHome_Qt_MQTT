@@ -17,20 +17,25 @@
  */
 class MqttManager : public QObject
 {
-    Q_OBJECT
+Q_OBJECT
     // --- QML 交互属性 ---
     // MQTT 连接状态：用于界面显示信号强度图标或掉线提示
     Q_PROPERTY(bool isConnected READ isConnected NOTIFY isConnectedChanged)
-    // 当前登录的用户名：用于主页顶部的“欢迎回来，XXX”
+    // 当前登录的用户名：用于主页顶部的"欢迎回来，XXX"
     Q_PROPERTY(QString currentUserName READ currentUserName NOTIFY currentUserNameChanged)
-    // 当前选中的场景索引：改变此值会触发“按需加载”逻辑
+    // 当前选中的大场景索引
+    Q_PROPERTY(int currentHomeIndex READ currentHomeIndex WRITE setCurrentHomeIndex NOTIFY currentHomeChanged)
+    // 当前选中的小场景索引
     Q_PROPERTY(int currentSceneIndex READ currentSceneIndex WRITE setCurrentSceneIndex NOTIFY currentSceneChanged)
-    // 当前场景的显示名称：如“我的家”、“办公室”
+    // 当前大场景名称
+    Q_PROPERTY(QString currentHomeName READ currentHomeName NOTIFY currentHomeChanged)
+    // 当前小场景名称
     Q_PROPERTY(QString currentSceneName READ currentSceneName NOTIFY currentSceneChanged)
     // 当前场景下的设备总数：GridView 根据此值生成对应数量的卡片
     Q_PROPERTY(int deviceCount READ deviceCount NOTIFY deviceListChanged)
     // ComboBox 直接绑定
-    Q_PROPERTY(QStringList sceneNames READ sceneNames NOTIFY currentUserNameChanged)
+    Q_PROPERTY(QStringList homeNames READ homeNames NOTIFY currentUserNameChanged)
+    Q_PROPERTY(QStringList sceneNames READ sceneNames NOTIFY currentSceneChanged)
 
 public:
     explicit MqttManager(QObject *parent = nullptr);
@@ -38,6 +43,14 @@ public:
     // --- 基础连接控制 ---
     Q_INVOKABLE void connectToHost();
     Q_INVOKABLE void login(QString userId, QString password);
+
+    // --- 大场景管理 ---
+    Q_INVOKABLE void addHome(QString homeName, QString alias);
+    Q_INVOKABLE void loadHomes();
+
+    // --- 小场景管理 ---
+    Q_INVOKABLE void addScene(QString sceneName, QString alias);
+    Q_INVOKABLE void loadScenes();
 
     // --- 设备控制指令 (核心逻辑：自动合成 Topic) ---
     /**
@@ -58,7 +71,13 @@ public:
     Q_INVOKABLE void stopCurtain(int index);
 
     // --- 数据提取接口 (供 QML 初始化卡片使用) ---
-    Q_INVOKABLE QStringList sceneNames() const;     // 获取场景名
+    // 大场景
+    Q_INVOKABLE QStringList homeNames() const;
+    Q_INVOKABLE QString getHomeIdByIndex(int index) const;
+    Q_INVOKABLE QString getHomeAliasByIndex(int index) const;
+
+    // 小场景
+    Q_INVOKABLE QStringList sceneNames() const;
     Q_INVOKABLE QString getDeviceType(int index);    // 获取设备类型：AC, Light, Plug
     Q_INVOKABLE QString getDeviceAlias(int index);   // 获取别名：卧室空调
     Q_INVOKABLE QString getDeviceLocation(int index);// 获取位置：bedroom
@@ -71,10 +90,29 @@ public:
     Q_INVOKABLE double getDevicePowerVal(int index);   // 获取实时功率 (W)
     Q_INVOKABLE double getDeviceRunTime(int index);      // 获取今日运行时间 (秒)
     Q_INVOKABLE int getDeviceTimerRemaining(int index); // 获取定时剩余时间 (秒)
+    Q_INVOKABLE double getDeviceTemperature(int index); // 获取温度(传感器)
+    Q_INVOKABLE double getDeviceHumidity(int index);    // 获取湿度(传感器)
+    Q_INVOKABLE int getDeviceChannel(int index);        // 获取电视频道
+    Q_INVOKABLE int getDeviceVolume(int index);         // 获取电视音量
+    Q_INVOKABLE int getDeviceLocked(int index);         // 获取门锁状态
     Q_INVOKABLE double getTodayTotalEnergy();           // 获取今日总用电量
     Q_INVOKABLE double getCurrentSceneEnergy();         // 获取当前场景用电量
     Q_INVOKABLE void setDeviceTimer(int index, int minutes); // 设置定时 (分钟)
     Q_INVOKABLE void cancelDeviceTimer(int index);      // 取消定时
+
+    // --- 设备增删改查 ---
+    Q_INVOKABLE void addDevice(QString alias, QString type, QString location, QString deviceId = "");
+    Q_INVOKABLE void deleteDevice(int index);
+    Q_INVOKABLE void updateDevice(int index, QString newAlias, QString newLocation);
+    Q_INVOKABLE QString getDeviceIdByIndex(int index);
+    Q_INVOKABLE QString getSceneIdByIndex(int index) const;
+    Q_INVOKABLE QString getSceneAliasByIndex(int index) const;
+    Q_INVOKABLE QString getHomeIdByIndexCurrent() const;
+    Q_INVOKABLE QString getSceneIdByIndexCurrent() const;
+    Q_INVOKABLE QString getCurrentSceneAlias() const;
+    Q_INVOKABLE QString getCurrentSceneId() const;
+    Q_INVOKABLE QStringList getAllDeviceTypes() const;
+    Q_INVOKABLE QStringList getAllDeviceTypeNames() const;
 
     Q_INVOKABLE int getIndexByAlias(const QString &alias);
     // Q_INVOKABLE QString getDeviceType(int index);
@@ -82,8 +120,10 @@ public:
     // --- 属性读取函数 ---
     bool isConnected() const;
     QString currentUserName() const { return m_currentUser.userName; }
+    int currentHomeIndex() const { return m_currentUser.currentHomeIndex; }
     int currentSceneIndex() const { return m_currentUser.currentSceneIndex; }
     int deviceCount() const;
+    QString currentHomeName() const;
     QString currentSceneName() const;
     bool realtimeModeOn() const { return m_realtimeMode; }
 
@@ -94,19 +134,20 @@ public:
     ~MqttManager();
 
 public slots:
-    /**
-     * @brief 切换场景槽函数
-     * 执行流程：修改索引 -> 检查并从“数据库”加载设备 -> 更新 MQTT 订阅 -> 刷新 UI
-     */
+    void setCurrentHomeIndex(int index);
     void setCurrentSceneIndex(int index);
 
 signals:
     void isConnectedChanged();
     void currentUserNameChanged();
-    void currentSceneChanged();     // 场景（家/办公室）切换时触发
+    void currentHomeChanged();       // 大场景切换时触发
+    void currentSceneChanged();     // 小场景切换时触发
     void deviceListChanged();       // 设备列表刷新时触发（如切场景或增减设备）
     void loginFailed();             // 账号或密码错误通知
     void todayEnergyChanged();      // 今日总用电量变化
+    void deviceAdded(int index);    // 设备添加成功
+    void deviceDeleted();           // 设备删除成功
+    void deviceUpdated();           // 设备更新成功
     /**
      * @brief 设备状态变更信号
      * 当收到 MQTT 推送的消息（status）时，通知 QML 对应的卡片更新状态
