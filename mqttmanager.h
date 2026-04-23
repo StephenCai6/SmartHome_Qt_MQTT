@@ -97,6 +97,7 @@ public:
     Q_INVOKABLE int getDeviceLocked(int index);         // 获取门锁状态
     Q_INVOKABLE double getTodayTotalEnergy();           // 获取今日总用电量
     Q_INVOKABLE int getRunningDeviceCount();         // 获取运行中设备数量
+    Q_INVOKABLE int getDeviceOnline(int index);       // 获取设备在线状态
     Q_INVOKABLE double getCurrentSceneEnergy();         // 获取当前场景用电量
     Q_INVOKABLE void setDeviceTimer(int index, int minutes); // 设置定时 (分钟)
     Q_INVOKABLE void cancelDeviceTimer(int index);      // 取消定时

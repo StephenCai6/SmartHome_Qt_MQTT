@@ -13,6 +13,8 @@ struct DeviceInfo {
     QString homeId;
     QString sceneId;
     QVariantMap settings;
+    bool isOnline = false;  // MQTT在线状态，收到消息时更新
+    qint64 lastSeen = 0;     // 最后收到MQTT消息的时间戳
 
     QString getBaseTopic() const {
         return QString("%1/%2/%3").arg(location, sceneId, deviceId);

@@ -674,6 +674,10 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
 
     qDebug() << "找到设备:" << targetDev->alias << "devIdx:" << targetDevIdx;
 
+    // 更新在线状态
+    targetDev->isOnline = true;
+    targetDev->lastSeen = QDateTime::currentSecsSinceEpoch();
+
     // 更新状态并发送信号
     QJsonObject obj = QJsonDocument::fromJson(message).object();
     for (auto it = obj.begin(); it != obj.end(); ++it) {
@@ -979,6 +983,29 @@ int MqttManager::getRunningDeviceCount() {
         return count;
     }
     return count;
+}
+
+int MqttManager::getDeviceOnline(int index) {
+    int hIdx = m_currentUser.currentHomeIndex;
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return 0;
+    const auto &home = m_currentUser.homes[hIdx];
+    if (home.scenes.isEmpty()) return 0;
+
+    // "全部"模式：遍历所有场景找设备
+    if (sIdx == -1) {
+        int globalIdx = index;
+        for (const auto &scene : home.scenes) {
+            if (globalIdx < scene.devices.size()) {
+                return scene.devices[globalIdx].isOnline ? 1 : 0;
+            }
+            globalIdx -= scene.devices.size();
+        }
+        return 0;
+    }
+    if (sIdx < 0 || sIdx >= home.scenes.size()) return 0;
+    if (index < 0 || index >= home.scenes[sIdx].devices.size()) return 0;
+    return home.scenes[sIdx].devices[index].isOnline ? 1 : 0;
 }
 
 double MqttManager::getCurrentSceneEnergy() {
