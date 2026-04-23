@@ -41,9 +41,22 @@ Window {
                 ColumnLayout {
                     spacing: 4
                     Text { text: "我的家居"; font.pixelSize: 28; font.bold: true; color: "#1A1A1A" }
+
                     Text {
-                        text: "当前有" + myMqtt.getRunningDeviceCount() + "个设备在运行"
+                        id: runningCountText
+                        property int runningCount: myMqtt.getRunningDeviceCount()
+                        text: "当前有" + runningCount + "个设备在运行"
                         font.pixelSize: 12; color: "#A0AEC0"
+                    }
+
+                    Connections {
+                        target: myMqtt
+                        function onDeviceDataChanged(idx, prop, val) {
+                            if (prop === "power") runningCountText.runningCount = myMqtt.getRunningDeviceCount()
+                        }
+                        function onDeviceListChanged() {
+                            runningCountText.runningCount = myMqtt.getRunningDeviceCount()
+                        }
                     }
                 }
 
@@ -223,12 +236,12 @@ ListView {
 
                         Loader {
                             id: deviceLoader
-                            property int myIndex: index
+                            property int deviceIdx: index
                             anchors.fill: parent
 
                             source: {
                                 let trigger = myMqtt.currentSceneIndex
-                                let type = myMqtt.getDeviceType(myIndex)
+                                let type = myMqtt.getDeviceType(deviceIdx)
                                 if (type === "AC") return "components/AirCard.qml"
                                 if (type === "Light") return "components/LightCard.qml"
                                 if (type === "Curtain") return "components/CurtainCard.qml"
@@ -238,23 +251,23 @@ ListView {
 
                             onLoaded: {
                                 if (!item) return;
-                                item.deviceName = myMqtt.getDeviceAlias(myIndex)
-                                item.deviceIndex = myIndex
-                                if (item.hasOwnProperty("power")) item.power = myMqtt.getDevicePower(myIndex)
-                                if (item.hasOwnProperty("temp")) item.temp = myMqtt.getDeviceTemp(myIndex)
-                                if (item.hasOwnProperty("mode")) item.mode = myMqtt.getDeviceMode(myIndex)
-                                if (item.hasOwnProperty("position")) item.position = myMqtt.getDevicePos(myIndex)
-                                if (item.hasOwnProperty("brightness")) item.brightness = myMqtt.getDeviceBrightness(myIndex)
-                                if (item.hasOwnProperty("fan")) item.fan = myMqtt.getDeviceFan(myIndex)
-                                if (item.hasOwnProperty("currentPower")) item.currentPower = myMqtt.getDevicePowerVal(myIndex)
-                                if (item.hasOwnProperty("runTime")) item.runTime = myMqtt.getDeviceRunTime(myIndex)
-                                if (item.hasOwnProperty("timerRemaining")) item.timerRemaining = myMqtt.getDeviceTimerRemaining(myIndex)
+                                item.deviceName = myMqtt.getDeviceAlias(deviceIdx)
+                                item.deviceIndex = deviceIdx
+                                if (item.hasOwnProperty("power")) item.power = myMqtt.getDevicePower(deviceIdx)
+                                if (item.hasOwnProperty("temp")) item.temp = myMqtt.getDeviceTemp(deviceIdx)
+                                if (item.hasOwnProperty("mode")) item.mode = myMqtt.getDeviceMode(deviceIdx)
+                                if (item.hasOwnProperty("position")) item.position = myMqtt.getDevicePos(deviceIdx)
+                                if (item.hasOwnProperty("brightness")) item.brightness = myMqtt.getDeviceBrightness(deviceIdx)
+                                if (item.hasOwnProperty("fan")) item.fan = myMqtt.getDeviceFan(deviceIdx)
+                                if (item.hasOwnProperty("currentPower")) item.currentPower = myMqtt.getDevicePowerVal(deviceIdx)
+                                if (item.hasOwnProperty("runTime")) item.runTime = myMqtt.getDeviceRunTime(deviceIdx)
+                                if (item.hasOwnProperty("timerRemaining")) item.timerRemaining = myMqtt.getDeviceTimerRemaining(deviceIdx)
                             }
 
                             Connections {
                                 target: myMqtt
                                 function onDeviceDataChanged(targetIndex, property, value) {
-                                    if (targetIndex === myIndex && deviceLoader.item) {
+                                    if (targetIndex === deviceIdx && deviceLoader.item) {
                                         let targetItem = deviceLoader.item;
                                         if (property === "power") targetItem.power = Number(value)
                                         else if (property === "temp") targetItem.temp = Number(value)
