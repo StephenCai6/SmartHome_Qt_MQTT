@@ -59,7 +59,8 @@ class MqttSimulator:
                 if "currentPower" in setting:
                     setting["currentPower"] = int(setting["currentPower"])
                 
-                device_key = f"{scene_id}/{device_id}"
+                scene_alias = scene_id.split("_")[-1]  # 从 sceneId 提取 alias，如 bedroom
+                device_key = f"{scene_alias}/{device_id}"
                 self.devices[device_key] = {
                     "device_id": device_id,
                     "alias": alias,
@@ -78,17 +79,19 @@ class MqttSimulator:
     
     def load_default_devices(self):
         default_devices = [
-            {"device_id": "1001_living_ac01", "type": "AC", "scene_id": "1001_living", "state": {"power": 1, "temp": 26, "mode": 0, "fan": 0}},
-            {"device_id": "1001_living_light01", "type": "Light", "scene_id": "1001_living", "state": {"power": 1, "brightness": 80, "mode": 0}},
-            {"device_id": "1001_living_curtain01", "type": "Curtain", "scene_id": "1001_living", "state": {"power": 1, "position": 50}},
-            {"device_id": "1001_bedroom_ac01", "type": "AC", "scene_id": "1001_bedroom", "state": {"power": 1, "temp": 25, "mode": 1, "fan": 1}},
-            {"device_id": "1001_bedroom_light01", "type": "Light", "scene_id": "1001_bedroom", "state": {"power": 1, "brightness": 60, "mode": 2}},
-            {"device_id": "1001_bedroom_curtain01", "type": "Curtain", "scene_id": "1001_bedroom", "state": {"power": 1, "position": 80}},
-            {"device_id": "1001_bedroom_plug01", "type": "Plug", "scene_id": "1001_bedroom", "state": {"power": 1, "currentPower": 150}},
-            {"device_id": "1001_living_plug01", "type": "Plug", "scene_id": "1001_living", "state": {"power": 0, "currentPower": 0}},
+            {"device_id": "1001_home_living_ac01", "type": "AC", "scene_alias": "living", "state": {"power": 1, "temp": 26, "mode": 0, "fan": 0}, "alias": "客厅空调"},
+            {"device_id": "1001_home_living_light01", "type": "Light", "scene_alias": "living", "state": {"power": 1, "brightness": 80, "mode": 0}, "alias": "客厅主灯"},
+            {"device_id": "1001_home_living_curtain01", "type": "Curtain", "scene_alias": "living", "state": {"power": 1, "position": 50}, "alias": "客厅窗帘"},
+            {"device_id": "1001_home_bedroom_ac01", "type": "AC", "scene_alias": "bedroom", "state": {"power": 1, "temp": 25, "mode": 1, "fan": 1}, "alias": "卧室空调"},
+            {"device_id": "1001_home_bedroom_light01", "type": "Light", "scene_alias": "bedroom", "state": {"power": 1, "brightness": 60, "mode": 2}, "alias": "卧室灯"},
+            {"device_id": "1001_home_bedroom_curtain01", "type": "Curtain", "scene_alias": "bedroom", "state": {"power": 1, "position": 80}, "alias": "卧室窗帘"},
+            {"device_id": "1001_home_bedroom_plug01", "type": "Plug", "scene_alias": "bedroom", "state": {"power": 1, "currentPower": 150}, "alias": "卧室插座"},
+            {"device_id": "1001_home_living_plug01", "type": "Plug", "scene_alias": "living", "state": {"power": 0, "currentPower": 0}, "alias": "客厅插座"},
         ]
         for dev in default_devices:
-            key = f"{dev['scene_id']}/{dev['device_id']}"
+            device_id = dev["device_id"]
+            scene_alias = dev["scene_alias"]
+            key = f"{scene_alias}/{device_id}"
             self.devices[key] = dev
     
     def connect(self):
@@ -108,12 +111,15 @@ class MqttSimulator:
     def on_connect(self, client, userdata, flags, rc):
         if rc == 0:
             print(f"✓ MQTT连接成功 - Broker: {self.mqtt_config['broker']}:{self.mqtt_config['port']}")
-            # 订阅所有设备的消息，格式：userId/sceneId/deviceId/控制属性
+            # 订阅所有设备的消息，格式：userId/homeId/sceneAlias/deviceId/控制属性
             user_id = self.user_config["userId"]
-            for scene in self.user_config["scenes"]:
-                topic = f"{user_id}/{scene['sceneId']}/#"
-                client.subscribe(topic)
-                print(f"  订阅: {topic}")
+            for home in self.user_config.get("homes", []):
+                home_alias = home.get("homeAlias", home["homeId"])
+                for scene in home.get("scenes", []):
+                    scene_alias = scene.get("sceneAlias", scene["sceneId"])
+                    topic = f"{user_id}/{home_alias}/{scene_alias}/#"
+                    client.subscribe(topic)
+                    print(f"  订阅: {topic}")
         else:
             print(f"✗ MQTT连接失败 - 错误码: {rc}")
     
@@ -123,11 +129,15 @@ class MqttSimulator:
             payload = msg.payload.decode('utf-8')
             print(f"收到 <- Topic: {topic}, Payload: {payload}")
             
-            # 解析topic: userId/sceneId/deviceId/property
+            # 解析topic: userId/homeAlias/sceneAlias/deviceId/property
             parts = topic.split("/")
-            if len(parts) >= 4:
-                device_id = parts[2]
-                property_name = parts[3]  # 如 power, temp, brightness 等
+            if len(parts) >= 5:
+                home_alias = parts[1]
+                scene_alias = parts[2]
+                device_id = parts[3]
+                property_name = parts[4]
+            else:
+                return
                 
                 # 尝试解析payload为数值
                 try:
@@ -245,30 +255,32 @@ class MqttSimulator:
     
     def simulate(self):
         user_id = self.user_config["userId"]
-        
-        for scene in self.user_config["scenes"]:
-            scene_id = scene["sceneId"]  # 完整ID，如 "1001_living"
-            
-            for device_key, device in self.devices.items():
-                if not device_key.startswith(scene_id):
-                    continue
-                
-                device_id = device["device_id"]  # 完整ID，如 "1001_living_light01"
-                
-                changes = self.generate_random_change(device_key, device)
-                
-                all_changes = {}
-                if changes:
-                    all_changes.update(changes)
-                    for k, v in changes.items():
-                        device["state"][k] = v
-                
-                if all_changes:
-                    topic = f"{user_id}/{scene_id}/{device_id}/status"
-                    device_name = device.get("alias") or device.get("device_id", "未知设备")
-                    print(f"发布 -> Topic: {topic}, Payload: {all_changes}")
-                    if self.publish(topic, all_changes):
-                        print(f"  ✓ 发送成功: {device_name}")
+
+        for home in self.user_config.get("homes", []):
+            home_alias = home.get("homeAlias", home["homeId"])
+            for scene in home.get("scenes", []):
+                scene_alias = scene.get("sceneAlias", scene["sceneId"])
+
+                for device_key, device in self.devices.items():
+                    if not device_key.startswith(f"{scene_alias}/"):
+                        continue
+
+                    device_id = device["device_id"]
+
+                    changes = self.generate_random_change(device_key, device)
+
+                    all_changes = {}
+                    if changes:
+                        all_changes.update(changes)
+                        for k, v in changes.items():
+                            device["state"][k] = v
+
+                    if all_changes:
+                        topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/status"
+                        device_name = device.get("alias") or device.get("device_id", "未知设备")
+                        print(f"发布 -> Topic: {topic}, Payload: {all_changes}")
+                        if self.publish(topic, all_changes):
+                            print(f"  ✓ 发送成功: {device_name}")
     
     def run(self):
         self.connect()
