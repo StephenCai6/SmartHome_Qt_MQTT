@@ -15,7 +15,7 @@ Rectangle {
     property alias deviceContent: container.data
 
     // --- 基础样式 ---
-    width: 200; height: 160; radius: 15; color: "white"
+    width: 200; height: 280; radius: 15; color: "white"
     border.color: (power == 1) ? activeColor : "#EEEEEE"
     border.width: 2
 

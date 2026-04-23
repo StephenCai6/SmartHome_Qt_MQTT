@@ -45,7 +45,7 @@ Item {
                     }
 
                     Column {
-                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
 
                         Text {
                             text: myMqtt.currentUserName
@@ -72,29 +72,29 @@ Item {
             color: "white"
 
             Row {
-                anchors.fill: parent
+                width: parent.width
+                height: parent.height
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.margins: 15
+                spacing: 10
 
                 Text {
                     text: "🔐"
                     font.pixelSize: 20
-                    anchors.verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     text: "修改密码"
                     font.pixelSize: 16
                     color: "#333"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
                 }
 
                 Text {
                     text: ">"
                     font.pixelSize: 16
                     color: "#999"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                 }
             }
         }
@@ -107,29 +107,29 @@ Item {
             color: "white"
 
             Row {
-                anchors.fill: parent
+                width: parent.width
+                height: parent.height
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.margins: 15
+                spacing: 10
 
                 Text {
                     text: "✏️"
                     font.pixelSize: 20
-                    anchors.verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     text: "重命名"
                     font.pixelSize: 16
                     color: "#333"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
                 }
 
                 Text {
                     text: ">"
                     font.pixelSize: 16
                     color: "#999"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                 }
             }
         }
@@ -142,29 +142,29 @@ Item {
             color: "white"
 
             Row {
-                anchors.fill: parent
+                width: parent.width
+                height: parent.height
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.margins: 15
+                spacing: 10
 
                 Text {
                     text: "👤"
                     font.pixelSize: 20
-                    anchors.verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     text: "账号管理"
                     font.pixelSize: 16
                     color: "#333"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
                 }
 
                 Text {
                     text: ">"
                     font.pixelSize: 16
                     color: "#999"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                 }
             }
         }
@@ -177,29 +177,29 @@ Item {
             color: "white"
 
             Row {
-                anchors.fill: parent
+                width: parent.width
+                height: parent.height
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.margins: 15
+                spacing: 10
 
                 Text {
                     text: "ℹ️"
                     font.pixelSize: 20
-                    anchors.verticalCenter: parent.verticalCenter
                 }
 
                 Text {
                     text: "关于"
                     font.pixelSize: 16
                     color: "#333"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 10
                 }
 
                 Text {
                     text: ">"
                     font.pixelSize: 16
                     color: "#999"
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
+                    anchors.horizontalCenter: parent.horizontalCenter
                 }
             }
         }
@@ -216,7 +216,8 @@ Item {
                 font.pixelSize: 16
                 font.bold: true
                 color: "white"
-                anchors.centerIn: parent
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.verticalCenter: parent.verticalCenter
             }
         }
     }

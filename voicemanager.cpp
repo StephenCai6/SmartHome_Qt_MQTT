@@ -101,6 +101,7 @@ void VoiceManager::startRecognition() {
     }
     m_isListening = true;
     emit awakeChanged();
+    emit listeningChanged();
     emit statusChanged(m_useRtasr ? "实时监听中..." : "正在录音...");
 
     // rtasr是持续监听，iat是30秒超时
@@ -119,6 +120,7 @@ void VoiceManager::stopRecognition() {
     m_audioDevice = nullptr;
     m_isAwake = false;
     emit awakeChanged();
+    emit listeningChanged();
     emit statusChanged("离线");
     qDebug().noquote() << "[系统] 语音已关闭";
 }
