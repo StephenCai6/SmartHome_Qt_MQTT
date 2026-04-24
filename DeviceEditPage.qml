@@ -54,7 +54,7 @@ Item {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.bottomMargin: 65
+        anchors.bottomMargin: 10
         spacing: 0
 
         // 1. 顶部标题栏 (UI 升级版)
@@ -122,7 +122,7 @@ Item {
             anchors.top: sceneEditArea.bottom
             anchors.topMargin: 20
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 75
+            anchors.bottomMargin: 10
             width: parent.width
             contentWidth: root.width
             contentHeight: deviceGrid.height

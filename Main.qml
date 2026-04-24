@@ -64,11 +64,9 @@ Window {
 
                 // 圆形麦克风按钮
                 Rectangle {
-                    Layout.preferredWidth: 50; Layout.preferredHeight: 50
+                    Layout.preferredWidth: 60; Layout.preferredHeight: 60
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                    radius: 18; color: "#3182CE"
-                    layer.enabled: true
-                    layer.effect: DropShadow { radius: 12; color: "#403182CE" }
+                    color: "transparent"
 
                     // 用于观察 voiceManager 状态的连接
                     Connections {
@@ -135,7 +133,7 @@ Window {
             anchors.top: headerArea.bottom; anchors.topMargin: 15
             visible: currentPage === 0
 
-            ListView {
+        ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
                 currentIndex: 0
