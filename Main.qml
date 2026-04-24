@@ -192,12 +192,12 @@ Window {
                     model: myMqtt.deviceCount
                     delegate: Rectangle {
                         width: (deviceGrid.width - deviceGrid.spacing) / 2
-                        height: 280
-                        radius: 28
+                        height: 220
+                        radius: 22
                         color: "white"
 
                         layer.enabled: true
-                        layer.effect: DropShadow { radius: 15; samples: 20; color: "#08000000"; verticalOffset: 4 }
+                        layer.effect: DropShadow { radius: 12; samples: 16; color: "#08000000"; verticalOffset: 3 }
 
                         Loader {
                             id: deviceLoader
