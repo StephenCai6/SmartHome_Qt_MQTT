@@ -62,14 +62,12 @@ Window {
 
                 Item { Layout.fillWidth: true }
 
-                // 圆形麦克风按钮 - 与设备管理页按钮相同的尺寸和样式
+                // 圆形麦克风按钮 - 与设备管理页按钮相同的尺寸
                 Rectangle {
                     Layout.preferredWidth: 50; Layout.preferredHeight: 50
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                     radius: 18
-                    color: "#3182CE"
-                    layer.enabled: true
-                    layer.effect: DropShadow { radius: 12; color: "#403182CE" }
+                    color: "transparent"
 
                     // 用于观察 voiceManager 状态的连接
                     Connections {
@@ -81,36 +79,48 @@ Window {
                         }
                     }
 
-                    Image {
-                        id: micIcon
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        width: 26; height: 26
-                        fillMode: Image.PreserveAspectFit
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 2
 
-                        source: recording ? "icons/mic_on.svg" : "icons/mic_off.svg"
+                        Image {
+                            id: micIcon
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 26; height: 26
+                            fillMode: Image.PreserveAspectFit
 
-                        ColorOverlay {
-                            anchors.fill: parent
-                            source: micIcon
-                            color: micIcon.recording ? "#4CAF50" : "#666666"
-                            antialiasing: true
-                        }
+                            source: recording ? "icons/mic_on.svg" : "icons/mic_off.svg"
 
-                        property bool recording: false
+                            ColorOverlay {
+                                anchors.fill: parent
+                                source: micIcon
+                                color: micIcon.recording ? "#4CAF50" : "#666666"
+                                antialiasing: true
+                            }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
+                            property bool recording: false
 
-                            onClicked: {
-                                if(!micIcon.recording) {
-                                    voiceManager.startRecognition()
-                                    micIcon.recording = true
-                                } else {
-                                    voiceManager.stopRecognition()
-                                    micIcon.recording = false
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+
+                                onClicked: {
+                                    if(!micIcon.recording) {
+                                        voiceManager.startRecognition()
+                                        micIcon.recording = true
+                                    } else {
+                                        voiceManager.stopRecognition()
+                                        micIcon.recording = false
+                                    }
                                 }
                             }
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: micIcon.recording ? "正在听..." : "离线"
+                            font.pixelSize: 10
+                            color: micIcon.recording ? "#4CAF50" : "#999999"
                         }
                     }
                 }
