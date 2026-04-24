@@ -86,7 +86,10 @@ Item {
 
         // 2. 场景选择栏
         Item {
-            Layout.fillWidth: true; height: 45
+            id: sceneEditArea
+            anchors.top: headerArea.bottom
+            anchors.topMargin: 15
+            width: parent.width; height: 45
 
             ListView {
                 id: sceneTabEdit
@@ -116,7 +119,11 @@ Item {
 
         // 3. 设备列表
         Flickable {
-            Layout.fillWidth: true; Layout.fillHeight: true
+            anchors.top: sceneEditArea.bottom
+            anchors.topMargin: 20
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 75
+            width: parent.width
             contentWidth: root.width
             contentHeight: deviceGrid.height
             clip: true
