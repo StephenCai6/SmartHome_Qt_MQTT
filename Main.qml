@@ -127,48 +127,13 @@ Window {
         }
 
         // 2. 场景栏
-        // Item {
-        //     id: sceneArea
-        //     width: parent.width
-        //     height: 45
-        //     anchors.top: headerArea.bottom
-        //     anchors.topMargin: 20
-        //     visible: currentPage === 0
-
-        //     ListView {
-        //         id: sceneTab
-        //         anchors.fill: parent
-        //         orientation: ListView.Horizontal
-        //         spacing: 35
-        //         model: myMqtt.sceneNames
-        //         delegate: Item {
-        //             width: sceneText.width; height: 45
-        //             Text {
-        //                 id: sceneText
-        //                 text: modelData
-        //                 font.pixelSize: sceneTab.currentIndex === index ? 18 : 16
-        //                 font.bold: sceneTab.currentIndex === index
-        //                 color: sceneTab.currentIndex === index ? "#1A202C" : "#A0AEC0"
-        //             }
-        //             MouseArea {
-        //                 anchors.fill: parent
-        //                 onClicked: {
-        //                     sceneTab.currentIndex = index
-        //                     myMqtt.currentSceneIndex = index
-        //                 }
-        //             }
-        //         }
-        //     }
-        // }
-
-        // 2. 场景栏
         Item {
             id: sceneArea
             width: parent.width; height: 45
             anchors.top: headerArea.bottom; anchors.topMargin: 15
             visible: currentPage === 0
 
-ListView {
+            ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
                 currentIndex: 0
