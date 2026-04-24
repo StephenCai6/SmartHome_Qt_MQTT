@@ -1,17 +1,32 @@
 #include "mqttmanager.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QDebug>
-// #include <algorithm>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QFile>
 #include <QTimer>
 #include <QDate>
 #include <QRandomGenerator>
+#include <QNetworkRequest>
+#include <QUrl>
+#include <QHostInfo>
+#include <QNetworkProxy>
+#include <zlib.h>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QSqlError>
+#include <QFile>
+#include <QTimer>
+#include <QDate>
+#include <QRandomGenerator>
+#include <QNetworkRequest>
+#include <QUrl>
+#include <QSslSocket>
+#include <QHostInfo>
+#include <QNetworkProxy>
 
 MqttManager::MqttManager(QObject *parent) : QObject(parent)
 {
@@ -21,6 +36,7 @@ MqttManager::MqttManager(QObject *parent) : QObject(parent)
     m_client->setUsername("Stephen");
     m_client->setPassword("123456");
     m_todayTotalEnergy = 0.0;
+    m_networkManager = new QNetworkAccessManager(this);
 
     // 1. 初始化数据库
     if (QSqlDatabase::contains("qt_sql_default_connection")) {
@@ -95,12 +111,32 @@ qDebug() << "[设置表] 创建成功";
                        "userId TEXT NOT NULL, "
                        "homeName TEXT NOT NULL, "
                        "alias TEXT, "
+                       "province TEXT DEFAULT '广东', "
+                       "city TEXT DEFAULT '东莞', "
+                       "district TEXT DEFAULT '松山湖', "
                        "todayEnergy REAL DEFAULT 0, "
                        "recordDate TEXT)");
     if (homeTableQuery.exec()) {
         qDebug() << "[大场景表] 创建成功";
     } else {
         qDebug() << "[大场景表] 创建失败:" << homeTableQuery.lastError().text();
+    }
+
+    // 检查并添加 province, city, district 列（如果不存在）
+    QSqlQuery checkCol(m_db);
+    checkCol.exec("PRAGMA table_info(homes)");
+    QStringList existingCols;
+    while (checkCol.next()) {
+        existingCols << checkCol.value(1).toString();
+    }
+    if (!existingCols.contains("province")) {
+        QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN province TEXT DEFAULT '广东'");
+    }
+    if (!existingCols.contains("city")) {
+        QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN city TEXT DEFAULT '东莞'");
+    }
+    if (!existingCols.contains("district")) {
+        QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN district TEXT DEFAULT '松山湖'");
     }
 
     // 创建/迁移 scenes 表
@@ -270,19 +306,33 @@ void MqttManager::loadHomes() {
 
         m_currentUser.homes.clear();
         QSqlQuery homeQuery(m_db);
-        homeQuery.prepare("SELECT homeId, homeName, alias, todayEnergy, recordDate FROM homes WHERE userId = :uid");
+homeQuery.prepare("SELECT homeId, homeName, alias, city, province, district, todayEnergy, recordDate FROM homes WHERE userId = :uid");
         homeQuery.bindValue(":uid", m_currentUser.userId);
 
         if (homeQuery.exec()) {
-            while (homeQuery.next()) {
+while (homeQuery.next()) {
                 HomeInfo home;
                 home.homeId = homeQuery.value("homeId").toString();
                 home.homeName = homeQuery.value("homeName").toString();
                 home.alias = homeQuery.value("alias").toString();
-if (home.alias.isEmpty()) {
-                    // homeId = "1001_home" -> 取最后一段 "home"
+                home.province = homeQuery.value("province").toString();
+                home.city = homeQuery.value("city").toString();
+                home.district = homeQuery.value("district").toString();
+                if (home.alias.isEmpty()) {
                     QStringList parts = home.homeId.split("_");
                     home.alias = parts.last();
+                }
+                if (home.city.isEmpty()) {
+                    home.province = "广东";
+                    home.city = "东莞";
+                    home.district = "松山湖";
+                    QSqlQuery updateLoc(m_db);
+                    updateLoc.prepare("UPDATE homes SET province = ?, city = ?, district = ? WHERE homeId = ?");
+                    updateLoc.bindValue(0, "广东");
+                    updateLoc.bindValue(1, "东莞");
+                    updateLoc.bindValue(2, "松山湖");
+                    updateLoc.bindValue(3, home.homeId);
+                    updateLoc.exec();
                 }
                 home.todayEnergy = homeQuery.value("todayEnergy").toDouble();
                 home.recordDate = homeQuery.value("recordDate").toString();
@@ -414,29 +464,232 @@ void MqttManager::loadScenes() {
 }
 
 void MqttManager::addHome(QString homeName, QString alias) {
+    addHomeWithCity(homeName, alias, "东莞 松山湖");
+}
+
+void MqttManager::addHomeWithCity(QString homeName, QString alias, QString city) {
     if (m_currentUser.userId.isEmpty()) return;
 
     QString homeId = m_currentUser.userId + "_" + alias.toLower();
     QString today = QDate::currentDate().toString("yyyy-MM-dd");
 
     QSqlQuery query(m_db);
-    query.prepare("INSERT INTO homes (homeId, userId, homeName, alias, todayEnergy, recordDate) VALUES (?, ?, ?, ?, 0, ?)");
+    query.prepare("INSERT INTO homes (homeId, userId, homeName, alias, city, todayEnergy, recordDate) VALUES (?, ?, ?, ?, ?, 0, ?)");
     query.bindValue(0, homeId);
     query.bindValue(1, m_currentUser.userId);
     query.bindValue(2, homeName);
     query.bindValue(3, alias.toLower());
-    query.bindValue(4, today);
+    query.bindValue(4, city);
+    query.bindValue(5, today);
 
     if (query.exec()) {
         HomeInfo home;
         home.homeId = homeId;
         home.homeName = homeName;
         home.alias = alias.toLower();
+        home.city = city;
         home.todayEnergy = 0.0;
         home.recordDate = today;
         m_currentUser.homes.append(home);
         emit currentUserNameChanged();
     }
+}
+
+QString MqttManager::getHomeCity() const {
+    if (m_currentUser.homes.isEmpty() || m_currentUser.currentHomeIndex < 0) return "广东 东莞 松山湖";
+    if (m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "广东 东莞 松山湖";
+    const HomeInfo &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (home.city.isEmpty()) return "广东 东莞 松山湖";
+    return home.province + " " + home.city + " " + home.district;
+}
+
+QString MqttManager::getHomeCityForApi() const {
+    if (m_currentUser.homes.isEmpty() || m_currentUser.currentHomeIndex < 0) return "东莞";
+    if (m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "东莞";
+    QString city = m_currentUser.homes[m_currentUser.currentHomeIndex].city;
+    return city.isEmpty() ? "东莞" : city;
+}
+
+void MqttManager::setHomeLocation(QString province, QString city, QString district) {
+    if (m_currentUser.homes.isEmpty() || m_currentUser.currentHomeIndex < 0) return;
+    if (m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return;
+
+    m_currentUser.homes[m_currentUser.currentHomeIndex].province = province;
+    m_currentUser.homes[m_currentUser.currentHomeIndex].city = city;
+    m_currentUser.homes[m_currentUser.currentHomeIndex].district = district;
+
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE homes SET province = ?, city = ?, district = ? WHERE homeId = ?");
+    query.bindValue(0, province);
+    query.bindValue(1, city);
+    query.bindValue(2, district);
+    query.bindValue(3, m_currentUser.homes[m_currentUser.currentHomeIndex].homeId);
+    query.exec();
+
+    emit currentHomeChanged();
+    updateWeather();
+}
+
+int MqttManager::weatherTemp() const {
+    return m_weatherTemp;
+}
+
+QString MqttManager::weatherStatus() const {
+    return m_weatherStatus;
+}
+
+QString MqttManager::weatherIcon() const {
+    return m_weatherIcon;
+}
+
+QString MqttManager::weatherDistrict() const {
+    return m_weatherDistrict;
+}
+
+void MqttManager::updateWeather() {
+    // 第一次请求不延迟
+    static bool firstTime = true;
+    if (!firstTime) {
+        // 频率控制：至少5秒间隔
+        static qint64 lastRequestTime = 0;
+        qint64 currentTime = QDateTime::currentMSecsSinceEpoch();
+        if (currentTime - lastRequestTime < 5000) {
+            qDebug() << "[天气] 请求频率过高，跳过";
+            return;
+        }
+        lastRequestTime = currentTime;
+    }
+    firstTime = false;
+
+    qDebug() << "[天气] SSL支持状态:" << QSslSocket::supportsSsl();
+
+    // 使用城市ID (101281601 = 东莞)
+    QString locationId = "101281601";
+    QString apiKey = "5530085f691e44038a50dd0d9c71e689";
+
+    // 使用专属API Host
+    QString apiHost = "nj2tuq4tn5.re.qweatherapi.com";
+    QString urlStr = QString("https://%1/v7/weather/3d?location=%2&lang=zh")
+                     .arg(apiHost)
+                     .arg(locationId);
+
+    qDebug() << "[天气] 请求URL:" << urlStr;
+
+    QNetworkRequest request;
+    request.setUrl(QUrl(urlStr));
+    // 请求Gzip压缩数据
+    request.setRawHeader("Accept-Encoding", "gzip");
+    request.setRawHeader("X-QW-Api-Key", apiKey.toUtf8());
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
+
+    qDebug() << "[天气] API Key认证头:" << request.rawHeader("X-QW-Api-Key");
+
+    QNetworkReply *reply = m_networkManager->get(request);
+    qDebug() << "[天气] 网络请求已发送";
+
+connect(reply, &QNetworkReply::finished, this, &MqttManager::onWeatherReplied, Qt::QueuedConnection);
+}
+
+void MqttManager::onWeatherReplied() {
+    QNetworkReply *reply = qobject_cast<QNetworkReply*>(sender());
+    if (!reply) return;
+
+    qDebug() << "[天气] 收到响应";
+    int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    qDebug() << "[天气] HTTP状态码:" << statusCode;
+
+    if (reply->error() != QNetworkReply::NoError) {
+        qDebug() << "[天气] 请求失败:" << reply->errorString();
+        reply->deleteLater();
+        return;
+    }
+
+    // 读取返回数据
+    QByteArray data = reply->readAll();
+    qDebug() << "[天气] 返回数据前20字节:" << data.left(20);
+
+    // Gzip解压逻辑
+    if (data.size() >= 2 && (uchar)data[0] == 0x1f && (uchar)data[1] == 0x8b) {
+        qDebug() << "[天气] 检测到Gzip格式，开始解压...";
+
+        z_stream strm;
+        memset(&strm, 0, sizeof(z_stream));
+        strm.zalloc = Z_NULL;
+        strm.zfree = Z_NULL;
+        strm.opaque = Z_NULL;
+        strm.avail_in = data.size();
+        strm.next_in = (Bytef*)data.data();
+
+        int ret = inflateInit2(&strm, 15 + 32);
+        if (ret != Z_OK) {
+            qDebug() << "[天气] zlib初始化失败:" << ret;
+            reply->deleteLater();
+            return;
+        }
+
+        QByteArray result;
+        char outBuffer[4096];
+        do {
+            strm.avail_out = sizeof(outBuffer);
+            strm.next_out = (Bytef*)outBuffer;
+            ret = inflate(&strm, Z_NO_FLUSH);
+
+            if (ret == Z_STREAM_ERROR || ret == Z_NEED_DICT || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
+                qDebug() << "[天气] 解压过程错误:" << ret;
+                inflateEnd(&strm);
+                reply->deleteLater();
+                return;
+            }
+
+            int bytesUncompressed = sizeof(outBuffer) - strm.avail_out;
+            if (bytesUncompressed > 0) {
+                result.append(outBuffer, bytesUncompressed);
+            }
+        } while (strm.avail_out == 0);
+
+        inflateEnd(&strm);
+        data = result;
+        qDebug() << "[天气] Gzip解压成功，长度:" << data.size();
+    }
+
+    qDebug() << "[天气] 解压后数据前100字节:" << data.left(100);
+
+    QJsonDocument doc = QJsonDocument::fromJson(data);
+    if (!doc.isObject()) {
+        qDebug() << "[天气] JSON解析失败";
+        reply->deleteLater();
+        return;
+    }
+
+    QJsonObject root = doc.object();
+    QString code = root["code"].toString();
+    qDebug() << "[天气] API返回码:" << code;
+
+    if (code == "200") {
+        if (root.contains("daily") && root["daily"].isArray()) {
+            QJsonArray daily = root["daily"].toArray();
+            if (!daily.isEmpty()) {
+                QJsonObject today = daily[0].toObject();
+                QString tempMin = today["tempMin"].toString();
+                QString tempMax = today["tempMax"].toString();
+                m_weatherStatus = today["textDay"].toString();
+                m_weatherTemp = (tempMin.toInt() + tempMax.toInt()) / 2;
+
+                QString textDay = today["textDay"].toString();
+                if (textDay.contains("晴")) m_weatherIcon = "sunny";
+                else if (textDay.contains("云") || textDay.contains("阴")) m_weatherIcon = "cloudy";
+                else if (textDay.contains("雨")) m_weatherIcon = "rainy";
+                else m_weatherIcon = "cloudy";
+
+                qDebug() << "[天气] 解析成功:" << m_weatherStatus << " " << tempMin << "~" << tempMax << "℃";
+                emit weatherDataChanged();
+            }
+        }
+    } else {
+        qDebug() << "[天气] 接口错误:" << root["message"].toString();
+    }
+
+    reply->deleteLater();
 }
 
 void MqttManager::addScene(QString sceneName, QString alias) {
@@ -1071,6 +1324,9 @@ void MqttManager::onConnected() {
     qDebug() << "MQTT连接成功";
     updateMqttSubscription();
     emit isConnectedChanged();
+
+    // 延迟请求天气
+    QTimer::singleShot(500, this, &MqttManager::updateWeather);
 }
 void MqttManager::connectToHost() { m_client->connectToHost(); } // [cite: 63]
 bool MqttManager::isConnected() const { return m_client->state() == QMqttClient::Connected; } // [cite: 64]

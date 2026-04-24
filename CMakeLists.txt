@@ -43,9 +43,13 @@ qt_add_qml_module(appSmartHome_Qt_MQTT
         components/SensorCard.qml
         components/TVCard.qml
         components/LockCard.qml
+        components/WeatherCard.qml
 
         icons/mic_on.svg
         icons/mic_off.svg
+        icons/weather_sunny.svg
+        icons/weather_cloudy.svg
+        icons/weather_rainy.svg
 )
 
 # Qt for iOS sets MACOSX_BUNDLE_GUI_IDENTIFIER automatically since Qt 6.1.
@@ -67,6 +71,7 @@ target_link_libraries(appSmartHome_Qt_MQTT
     Qt6::WebSockets
     Qt6::Multimedia
     Qt6::Svg
+    z
 )
 
 include(GNUInstallDirs)

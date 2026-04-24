@@ -15,6 +15,7 @@ Window {
 
     // --- 背景 ---
     Rectangle {
+        id: headerBar
         anchors.fill: parent
         gradient: Gradient {
             GradientStop { position: 0.0; color: "#F0F5F9" }
@@ -127,11 +128,23 @@ Window {
             }
         }
 
-        // 2. 场景栏
+        // 2. 天气信息卡片
+        Item {
+            id: weatherCardArea
+            width: parent.width; height: 80
+            anchors.top: headerArea.bottom; anchors.topMargin: 15
+            visible: currentPage === 0
+
+            WeatherCard {
+                anchors.fill: parent
+            }
+        }
+
+        // 3. 场景栏
         Item {
             id: sceneArea
             width: parent.width; height: 45
-            anchors.top: headerArea.bottom; anchors.topMargin: 15
+            anchors.top: weatherCardArea.bottom; anchors.topMargin: 15
             visible: currentPage === 0
 
             ListView {
@@ -169,7 +182,7 @@ Window {
             }
         }
 
-        // 3. 设备展示区
+        // 4. 设备展示区
         Flickable {
             id: deviceFlickable
             width: parent.width
@@ -177,16 +190,43 @@ Window {
             anchors.topMargin: 20
             anchors.bottom: navBar.top
             anchors.bottomMargin: 10
-            contentHeight: deviceGrid.height
+            contentHeight: deviceGrid.height + 40
             clip: true
             interactive: true
             visible: currentPage === 0
 
+            height: root.height - headerBar.height - mainLayout.spacing - 100 // 动态计算高度
+
             Grid {
                 id: deviceGrid
-                columns: 2
+                // columns: 2
                 spacing: 15
                 width: parent.width
+
+                readonly property real cardWidth: 200    // 卡片固定宽度
+                readonly property real minSpacing: 15   // 默认最小间隔
+
+                // 计算列数：根据总宽度能容纳多少个 (卡片+最小间隔) 来决定
+                // 限制最小 2 列，最大 4 列
+                columns: {
+                    let count = Math.floor(parent.width / (cardWidth + minSpacing));
+                    // return Math.max(2, Math.min(4, count));  // 上限4
+                    return Math.max(2, count);  // 无上限
+                }
+
+                // 纵向间隔：固定不变
+                rowSpacing: 20
+
+                // 横向间隔：根据宽度动态计算
+                columnSpacing:{
+                    if (columns <= 1) return minSpacing;
+                    return (parent.width - (columns * cardWidth)) / (columns - 1);
+                }
+
+                // 添加平滑移动动画，当列数切换时卡片会滑过去
+                move: Transition {
+                    NumberAnimation { properties: "x,y"; duration: 400; easing.type: Easing.OutQuint }
+                }
 
                 Repeater {
                     model: myMqtt.deviceCount

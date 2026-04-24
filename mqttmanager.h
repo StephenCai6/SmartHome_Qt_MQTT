@@ -5,6 +5,8 @@
 #include <QList>
 #include <QMap>
 #include <QVariant>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include "qmqttclient.h"
 #include "GlobalDef.h"
 #include <QSqlDatabase>
@@ -46,7 +48,24 @@ public:
 
     // --- 大场景管理 ---
     Q_INVOKABLE void addHome(QString homeName, QString alias);
+    Q_INVOKABLE void addHomeWithCity(QString homeName, QString alias, QString city);
     Q_INVOKABLE void loadHomes();
+    Q_INVOKABLE QString getHomeCity() const;
+    Q_INVOKABLE QString getHomeCityForApi() const;
+    Q_INVOKABLE void setHomeLocation(QString province, QString city, QString district);
+
+    // --- 天气数据 ---
+    Q_PROPERTY(int weatherTemp READ weatherTemp NOTIFY weatherDataChanged)
+    Q_PROPERTY(QString weatherStatus READ weatherStatus NOTIFY weatherDataChanged)
+    Q_PROPERTY(QString weatherIcon READ weatherIcon NOTIFY weatherDataChanged)
+    Q_PROPERTY(QString weatherDistrict READ weatherDistrict NOTIFY weatherDataChanged)
+    Q_INVOKABLE void updateWeather();
+
+    // getters
+    int weatherTemp() const;
+    QString weatherStatus() const;
+    QString weatherIcon() const;
+    QString weatherDistrict() const;
 
     // --- 小场景管理 ---
     Q_INVOKABLE void addScene(QString sceneName, QString alias);
@@ -139,6 +158,9 @@ public slots:
     void setCurrentHomeIndex(int index);
     void setCurrentSceneIndex(int index);
 
+    // 天气响应
+    void onWeatherReplied();
+
 signals:
     void isConnectedChanged();
     void currentUserNameChanged();
@@ -150,6 +172,7 @@ signals:
     void deviceAdded(int index);    // 设备添加成功
     void deviceDeleted();           // 设备删除成功
     void deviceUpdated();           // 设备更新成功
+    void weatherDataChanged();      // 天气数据更新
     /**
      * @brief 设备状态变更信号
      * 当收到 MQTT 推送的消息（status）时，通知 QML 对应的卡片更新状态
@@ -177,6 +200,14 @@ private:
     QDate m_lastDate;
     double m_todayTotalEnergy;  // 今日总用电量 (kWh)
     bool m_realtimeMode = true;
+
+    // 天气数据
+    int m_weatherTemp = 0;
+    QString m_weatherStatus = "加载中...";
+    QString m_weatherIcon = "cloudy";
+    QString m_weatherDistrict = "松山湖";
+    QNetworkAccessManager *m_networkManager;
+    QNetworkReply *m_weatherReply;
 
     void initMockDatabase();
     void loadDevicesForCurrentScene();

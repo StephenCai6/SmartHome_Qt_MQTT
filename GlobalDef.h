@@ -37,6 +37,9 @@ struct HomeInfo {
     QString homeId;
     QString homeName;
     QString alias;
+    QString province;
+    QString city;
+    QString district;
     QList<SceneInfo> scenes;
     double todayEnergy = 0.0;
     QString recordDate;
