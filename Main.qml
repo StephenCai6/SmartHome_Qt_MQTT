@@ -23,17 +23,16 @@ Window {
     }
 
     // 主容器
-    ColumnLayout {
+    Item {
         anchors.fill: parent
         anchors.leftMargin: 28; anchors.rightMargin: 28
         anchors.topMargin: 20
-        spacing: 0
 
-        // 1. 顶部标题区域 - 固定高度 110
+        // 1. 顶部标题区域
         Item {
             id: headerArea
-            Layout.fillWidth: true
-            Layout.preferredHeight: 110
+            width: parent.width
+            height: 110
             visible: currentPage === 0
 
             RowLayout {
@@ -131,9 +130,8 @@ Window {
         // 2. 场景栏
         Item {
             id: sceneArea
-            Layout.fillWidth: true
-            Layout.preferredHeight: 45
-            anchors.topMargin: 15
+            width: parent.width; height: 45
+            anchors.top: headerArea.bottom; anchors.topMargin: 15
             visible: currentPage === 0
 
             ListView {
@@ -174,9 +172,11 @@ Window {
         // 3. 设备展示区
         Flickable {
             id: deviceFlickable
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            contentWidth: root.width
+            width: parent.width
+            anchors.top: sceneArea.bottom
+            anchors.topMargin: 20
+            anchors.bottom: navBar.top
+            anchors.bottomMargin: 10
             contentHeight: deviceGrid.height
             clip: true
             interactive: true
@@ -252,12 +252,13 @@ Window {
             }
         }
 
-        // 4. 底部导航栏
+        // 4. 底部导航栏 - 用 anchors 固定在底部
         Rectangle {
             id: navBar
-            Layout.fillWidth: true
-            Layout.preferredHeight: 65
-            Layout.bottomMargin: 15
+            width: parent.width
+            height: 65
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 15
             radius: 20
             color: "white"
             layer.enabled: true
