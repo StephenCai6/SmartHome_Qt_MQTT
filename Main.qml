@@ -192,18 +192,17 @@ Window {
                     model: myMqtt.deviceCount
                     delegate: Rectangle {
                         width: (deviceGrid.width - deviceGrid.spacing) / 2
-                        height: 170
-                        radius: 20
+                        height: 280
+                        radius: 28
                         color: "white"
 
                         layer.enabled: true
-                        layer.effect: DropShadow { radius: 10; samples: 16; color: "#08000000"; verticalOffset: 2 }
+                        layer.effect: DropShadow { radius: 15; samples: 20; color: "#08000000"; verticalOffset: 4 }
 
                         Loader {
                             id: deviceLoader
                             property int deviceIdx: index
                             anchors.fill: parent
-                            anchors.margins: 12
 
                             source: {
                                 let trigger = myMqtt.currentSceneIndex
@@ -228,8 +227,6 @@ Window {
                                 if (item.hasOwnProperty("currentPower")) item.currentPower = myMqtt.getDevicePowerVal(deviceIdx)
                                 if (item.hasOwnProperty("runTime")) item.runTime = myMqtt.getDeviceRunTime(deviceIdx)
                                 if (item.hasOwnProperty("timerRemaining")) item.timerRemaining = myMqtt.getDeviceTimerRemaining(deviceIdx)
-                                if (item.hasOwnProperty("titleSize")) item.titleSize = 13
-                                if (item.hasOwnProperty("stateSize")) item.stateSize = 11
                             }
 
                             Connections {
