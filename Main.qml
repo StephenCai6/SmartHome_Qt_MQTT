@@ -22,17 +22,18 @@ Window {
         }
     }
 
-    // 主容器：手动控制各个板块的位置，不使用 Layout 自动布局，防止变形
-    Item {
+    // 主容器
+    ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: 28; anchors.rightMargin: 28
         anchors.topMargin: 20
+        spacing: 0
 
         // 1. 顶部标题区域 - 固定高度 110
         Item {
             id: headerArea
-            width: parent.width
-            height: 110
+            Layout.fillWidth: true
+            Layout.preferredHeight: 110
             visible: currentPage === 0
 
             RowLayout {
@@ -62,10 +63,11 @@ Window {
 
                 Item { Layout.fillWidth: true }
 
-                // 圆形麦克风按钮
+                // 圆形麦克风按钮 - 与设备管理页按钮相同的尺寸
                 Rectangle {
-                    Layout.preferredWidth: 60; Layout.preferredHeight: 60
+                    Layout.preferredWidth: 50; Layout.preferredHeight: 50
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                    radius: 18
                     color: "transparent"
 
                     // 用于观察 voiceManager 状态的连接
@@ -80,12 +82,12 @@ Window {
 
                     Column {
                         anchors.centerIn: parent
-                        spacing: 4
+                        spacing: 2
 
                         Image {
                             id: micIcon
                             anchors.horizontalCenter: parent.horizontalCenter
-                            width: 32; height: 32
+                            width: 26; height: 26
                             fillMode: Image.PreserveAspectFit
 
                             source: recording ? "icons/mic_on.svg" : "icons/mic_off.svg"
@@ -129,11 +131,12 @@ Window {
         // 2. 场景栏
         Item {
             id: sceneArea
-            width: parent.width; height: 45
-            anchors.top: headerArea.bottom; anchors.topMargin: 15
+            Layout.fillWidth: true
+            Layout.preferredHeight: 45
+            anchors.topMargin: 15
             visible: currentPage === 0
 
-        ListView {
+            ListView {
                 id: sceneTab
                 anchors.fill: parent; orientation: ListView.Horizontal; spacing: 30
                 currentIndex: 0
@@ -168,15 +171,12 @@ Window {
             }
         }
 
-        // 3. 设备展示区 - 严格限制位置和高度，绝不拉伸
+        // 3. 设备展示区
         Flickable {
             id: deviceFlickable
-            width: parent.width
-            // 高度：屏幕高度 - 标题(60) - 场景(45) - 间距(40) - 底部栏(80)
-            anchors.top: sceneArea.bottom
-            anchors.topMargin: 20
-            anchors.bottom: navBar.top
-            anchors.bottomMargin: 10
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            contentWidth: root.width
             contentHeight: deviceGrid.height
             clip: true
             interactive: true
@@ -252,13 +252,12 @@ Window {
             }
         }
 
-        // 4. 底部导航栏 - 强行固定在 parent.bottom
+        // 4. 底部导航栏
         Rectangle {
             id: navBar
-            width: parent.width
-            height: 65
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 15 // 离最底部留点缝隙
+            Layout.fillWidth: true
+            Layout.preferredHeight: 65
+            Layout.bottomMargin: 15
             radius: 20
             color: "white"
             layer.enabled: true
