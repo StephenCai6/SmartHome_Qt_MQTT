@@ -4,8 +4,8 @@ import QtQuick.Controls
 
 Rectangle {
     id: lightRoot
-    width: 200; height: 280
-    radius: 24
+    width: 200; height: 220
+    radius: 20
 
     // --- 基础属性 ---
     property int deviceIndex: -1
@@ -48,22 +48,22 @@ Rectangle {
 
     Column {
         anchors.fill: parent
-        anchors.margins: 20
-        spacing: 15
+        anchors.margins: 15
+        spacing: 10
 
         // --- 1. 头部：标题 + 开关 ---
         Row {
             width: parent.width
             Text {
-                text: deviceName; font.pixelSize: 18; font.bold: true
+                text: deviceName; font.pixelSize: 14; font.bold: true
                 color: power === 1 ? "#333" : "#999"
-                width: parent.width - 50
+                width: parent.width - 40
                 elide: Text.ElideRight
             }
 
             Rectangle {
                 id: powerBtnRoot
-                width: 46; height: 24
+                width: 36; height: 20
                 color: "transparent"
                 anchors.verticalCenter: parent.verticalCenter
 
@@ -71,7 +71,7 @@ Rectangle {
                 Rectangle {
                     id: feedbackCircle
                     anchors.centerIn: parent
-                    width: 32; height: 32; radius: 16
+                    width: 26; height: 26; radius: 13
 
                     color: powerMouse.containsMouse ? (power === 1 ? currentMainColor : "#D0D0D0") : "transparent"
                     opacity: power === 1 ? 0.15 : 0.1
@@ -82,7 +82,7 @@ Rectangle {
                 Text {
                     id: powerIcon
                     anchors.centerIn: parent
-                    text: "⏻"; font.pixelSize: 22; font.bold: true
+                    text: "⏻"; font.pixelSize: 16; font.bold: true
 
                     color: {
                         if (power === 1) {
@@ -110,7 +110,6 @@ Rectangle {
                         myMqtt.sendDeviceControl(deviceIndex, "power", nextPower)
 
                         console.log(deviceName + " 电源切换为: " + nextPower)
-                        // myMqtt.sendDeviceControl(deviceIndex, "power", power === 1 ? 0 : 1)
                     }
                 }
             }
@@ -119,11 +118,11 @@ Rectangle {
 
         // --- 2. 中间：亮度显示 ---
         Item {
-            width: parent.width; height: 70
+            width: parent.width; height: 50
             Text {
                 id: brightDisplay
                 text: Math.round(displayAnim.value) + "%"
-                font.pixelSize: 42; font.bold: true
+                font.pixelSize: 32; font.bold: true
                 color: currentMainColor // 自动联动 themeMap
                 anchors.centerIn: parent
             }
@@ -140,10 +139,10 @@ Rectangle {
         }
 
         // --- 3. 灯光调节：保持原样 ---
-        Text { text: "灯光调节"; font.pixelSize: 12; color: "#999"; leftPadding: 4 }
+        Text { text: "灯光调节"; font.pixelSize: 10; color: "#999"; leftPadding: 4 }
 
         Rectangle {
-            width: parent.width; height: 34; radius: 10
+            width: parent.width; height: 28; radius: 8
             color: "white"; border.color: "#EEE"
 
             Row {
@@ -154,14 +153,14 @@ Rectangle {
                 Repeater {
                     model: 5
                     Rectangle {
-                        width: parent.width / 5; height: parent.height; radius: 8
+                        width: parent.width / 5; height: parent.height; radius: 6
                         // 选中块颜色自动联动 themeMap
                         color: (lightRoot.brightness === levelsSource.levels[index] && power === 1) ? activeColor : "transparent"
 
                         Text {
                             anchors.centerIn: parent
                             text: levelsSource.levels[index]
-                            font.pixelSize: 11; font.bold: true
+                            font.pixelSize: 10; font.bold: true
                             color: (lightRoot.brightness === levelsSource.levels[index] && power === 1) ? "white" : "#999"
                         }
 
@@ -172,7 +171,6 @@ Rectangle {
                                     let nextBright = levelsSource.levels[index]
                                     brightness = nextBright
                                     myMqtt.sendDeviceControl(deviceIndex, "brightness", nextBright)
-                                     console.log(deviceName + " 已切换成 " + levelsSource.levels[index] + " 亮度 ")
                                 }
                         }
                     }
@@ -182,10 +180,10 @@ Rectangle {
 
         // --- 4. 底部：模式切换 ---
         Rectangle {
-            height: 36
+            height: 28
             width: parent.width * 0.9
             anchors.horizontalCenter: parent.horizontalCenter
-            radius: 18; color: "white"; border.color: "#EEE"
+            radius: 14; color: "white"; border.color: "#EEE"
 
             Row {
                 id: modeSource
@@ -195,14 +193,14 @@ Rectangle {
                 Repeater {
                     model: 3
                     Rectangle {
-                        width: parent.width / 3; height: parent.height; radius: 18
+                        width: parent.width / 3; height: parent.height; radius: 14
                         // 选中块颜色自动联动 themeMap
                         color: (mode === index && power === 1) ? activeColor : "transparent"
 
                         Text {
                             anchors.centerIn: parent
                             text: modeSource.modeNames[index]
-                            font.pixelSize: 11; font.bold: true
+                            font.pixelSize: 10; font.bold: true
                             color: (mode === index && power === 1) ? "white" : (power === 1 ? "#666" : "#CCC")
                         }
 
@@ -212,7 +210,6 @@ Rectangle {
                                 if(power === 1) {
                                     myMqtt.sendDeviceControl(deviceIndex, "mode", index)
                                     mode = index
-                                    console.log(deviceName + " 已切换成 " + modeSource.modeNames[index] + " 模式 ")
                                 }
                         }
                     }
