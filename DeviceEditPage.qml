@@ -59,6 +59,7 @@ Item {
 
         // 1. 顶部标题栏 (UI 升级版)
         Item {
+            id: headerArea
             Layout.fillWidth: true
             Layout.preferredHeight: 110
 
@@ -87,9 +88,8 @@ Item {
         // 2. 场景选择栏
         Item {
             id: sceneEditArea
-            anchors.top: headerArea.bottom
-            anchors.topMargin: 15
-            width: parent.width; height: 45
+            Layout.fillWidth: true
+            Layout.preferredHeight: 45
 
             ListView {
                 id: sceneTabEdit
@@ -119,11 +119,8 @@ Item {
 
         // 3. 设备列表
         Flickable {
-            anchors.top: sceneEditArea.bottom
-            anchors.topMargin: 20
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 10
-            width: parent.width
+            Layout.fillWidth: true
+            Layout.fillHeight: true
             contentWidth: root.width
             contentHeight: deviceGrid.height
             clip: true
