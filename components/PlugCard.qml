@@ -137,17 +137,23 @@ Rectangle {
                 visible: power === 1
             }
 
-            Column {
-                anchors.centerIn: parent
+            Item {
+                anchors.fill: parent
                 Text {
+                    width: parent.width
+                    anchors.top: parent.top
+                    anchors.topMargin: 0
                     text: power === 1 ? currentPower : "0.0"
                     font.pixelSize: 48; font.bold: true
                     color: power === 1 ? "#4A4A4A" : "#CCCCCC"
+                    horizontalAlignment: Text.AlignHCenter
                 }
                 Text {
+                    width: parent.width
+                    anchors.bottom: parent.bottom
                     text: "当前功率 (W)"; font.pixelSize: 11
                     color: "#999999"
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    horizontalAlignment: Text.AlignHCenter
                 }
             }
         }

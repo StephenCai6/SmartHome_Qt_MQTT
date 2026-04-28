@@ -10,10 +10,15 @@
 #include <QTimer>
 #include <QDate>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QNetworkRequest>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QHostInfo>
 #include <QNetworkProxy>
+#include <QCoreApplication>
+#include <QDir>
+#include <QRegularExpression>
 #include <zlib.h>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -27,6 +32,59 @@
 #include <QSslSocket>
 #include <QHostInfo>
 #include <QNetworkProxy>
+
+namespace {
+const QSet<QString> &settingWrapperKeys() {
+    static const QSet<QString> keys = {"ack", "value", "status", "setting"};
+    return keys;
+}
+
+const QSet<QString> &settingMetaKeys() {
+    static const QSet<QString> keys = {"ack", "ok", "property", "ts", "type", "op", "value", "status", "setting"};
+    return keys;
+}
+
+QVariantMap sanitizeDeviceSettingMap(const QVariantMap &input) {
+    QVariantMap result;
+
+    for (auto it = input.begin(); it != input.end(); ++it) {
+        const QString &key = it.key();
+        if (settingWrapperKeys().contains(key) && it.value().canConvert<QVariantMap>()) {
+            const QVariantMap nested = sanitizeDeviceSettingMap(it.value().toMap());
+            for (auto nestedIt = nested.begin(); nestedIt != nested.end(); ++nestedIt) {
+                result[nestedIt.key()] = nestedIt.value();
+            }
+        }
+    }
+
+    for (auto it = input.begin(); it != input.end(); ++it) {
+        const QString &key = it.key();
+        if (settingMetaKeys().contains(key)) continue;
+        if (it.value().canConvert<QVariantMap>() || it.value().canConvert<QVariantList>()) continue;
+        result[key] = it.value();
+    }
+
+    return result;
+}
+
+void mergeSanitizedSettings(QVariantMap &target, const QVariantMap &incoming) {
+    const QVariantMap cleanIncoming = sanitizeDeviceSettingMap(incoming);
+    for (auto it = cleanIncoming.begin(); it != cleanIncoming.end(); ++it) {
+        target[it.key()] = it.value();
+    }
+    target = sanitizeDeviceSettingMap(target);
+}
+
+QByteArray mqttPayloadBytes(const QVariant &value) {
+    if (value.canConvert<QVariantMap>()) {
+        return QJsonDocument(QJsonObject::fromVariantMap(sanitizeDeviceSettingMap(value.toMap()))).toJson(QJsonDocument::Compact);
+    }
+    if (value.canConvert<QVariantList>()) {
+        return QJsonDocument(QJsonArray::fromVariantList(value.toList())).toJson(QJsonDocument::Compact);
+    }
+    return value.toString().toUtf8();
+}
+}
 
 MqttManager::MqttManager(QObject *parent) : QObject(parent)
 {
@@ -61,9 +119,30 @@ MqttManager::MqttManager(QObject *parent) : QObject(parent)
         createUsersTable.exec("CREATE TABLE IF NOT EXISTS users ("
                             "userId TEXT PRIMARY KEY, "
                             "userName TEXT NOT NULL, "
-                            "password TEXT NOT NULL)");
+                            "password TEXT NOT NULL, "
+                            "pendingDeletion INTEGER DEFAULT 0, "
+                            "deleteRequestedAt TEXT DEFAULT '', "
+                            "deleteAfter TEXT DEFAULT '')");
         if (createUsersTable.exec()) {
             qDebug() << "[用户表] 创建成功";
+        }
+
+        {
+            QSqlQuery q(m_db);
+            q.exec("PRAGMA table_info(users)");
+            QStringList userCols;
+            while (q.next()) {
+                userCols << q.value(1).toString();
+            }
+            if (!userCols.contains("pendingDeletion")) {
+                QSqlQuery(m_db).exec("ALTER TABLE users ADD COLUMN pendingDeletion INTEGER DEFAULT 0");
+            }
+            if (!userCols.contains("deleteRequestedAt")) {
+                QSqlQuery(m_db).exec("ALTER TABLE users ADD COLUMN deleteRequestedAt TEXT DEFAULT ''");
+            }
+            if (!userCols.contains("deleteAfter")) {
+                QSqlQuery(m_db).exec("ALTER TABLE users ADD COLUMN deleteAfter TEXT DEFAULT ''");
+            }
         }
 
         // 如果 users 表为空，创建测试用户
@@ -113,7 +192,7 @@ qDebug() << "[设置表] 创建成功";
                        "alias TEXT, "
                        "province TEXT DEFAULT '广东', "
                        "city TEXT DEFAULT '东莞', "
-                       "district TEXT DEFAULT '松山湖', "
+                       "district TEXT DEFAULT '', "
                        "todayEnergy REAL DEFAULT 0, "
                        "recordDate TEXT)");
     if (homeTableQuery.exec()) {
@@ -136,7 +215,7 @@ qDebug() << "[设置表] 创建成功";
         QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN city TEXT DEFAULT '东莞'");
     }
     if (!existingCols.contains("district")) {
-        QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN district TEXT DEFAULT '松山湖'");
+        QSqlQuery(m_db).exec("ALTER TABLE homes ADD COLUMN district TEXT DEFAULT ''");
     }
 
     // 创建/迁移 scenes 表
@@ -173,6 +252,7 @@ qDebug() << "[设置表] 创建成功";
     QSqlQuery deviceTableQuery(m_db);
     deviceTableQuery.exec("CREATE TABLE IF NOT EXISTS devices ("
                        "deviceId TEXT PRIMARY KEY, "
+                       "userId TEXT NOT NULL, "
                        "sceneId TEXT NOT NULL, "
                        "homeId TEXT, "
                        "alias TEXT NOT NULL, "
@@ -185,16 +265,39 @@ qDebug() << "[设置表] 创建成功";
         qDebug() << "[设备表] 创建失败:" << deviceTableQuery.lastError().text();
     }
 
-    // 给 devices 添加 homeId 列
+    // 给 devices 添加缺失列
     {
         QSqlQuery q(m_db);
         q.exec("PRAGMA table_info(devices)");
         bool hasHomeId = false;
+        bool hasUserId = false;
         while (q.next()) {
-            if (q.value(1).toString() == "homeId") hasHomeId = true;
+            const QString col = q.value(1).toString();
+            if (col == "homeId") hasHomeId = true;
+            if (col == "userId") hasUserId = true;
         }
         if (!hasHomeId) q.exec("ALTER TABLE devices ADD COLUMN homeId TEXT");
+        if (!hasUserId) q.exec("ALTER TABLE devices ADD COLUMN userId TEXT");
     }
+
+    {
+        QSqlQuery q(m_db);
+        q.exec("UPDATE devices SET userId = (SELECT userId FROM scenes WHERE scenes.sceneId = devices.sceneId) WHERE userId IS NULL OR userId = ''");
+    }
+
+    // 产品已下线温湿度传感器，启动时自动清理旧库中的历史记录。
+    {
+        QSqlQuery q(m_db);
+        if (q.exec("DELETE FROM devices WHERE type = 'SensorTempHumi'")) {
+            const qint64 removed = q.numRowsAffected();
+            if (removed > 0) {
+                qDebug() << "[迁移] 已清理旧温湿度设备记录:" << removed << "条";
+            }
+        }
+    }
+
+    ensureEnergyDailyTable();
+        cleanupExpiredPendingDeletions();
 
     loadSettings();
 
@@ -208,8 +311,15 @@ qDebug() << "[设置表] 创建成功";
     connect(m_client, &QMqttClient::messageReceived, this, &MqttManager::onMessageReceived);
     qDebug() << "MQTT信号绑定完成";
 
-    // 3. 自动执行登录（测试账号）
-    this->login("1001", "123456");
+    // 3. 根据本地配置决定是否自动登录
+    const QVariantMap loginConfig = getLoginConfig();
+    if (loginConfig.value("autoLogin").toBool()
+        && !loginConfig.value("userId").toString().trimmed().isEmpty()
+        && !loginConfig.value("password").toString().isEmpty()) {
+        this->login(loginConfig.value("userId").toString(),
+                    loginConfig.value("password").toString());
+    }
+
     qDebug() << "开始MQTT连接...";
     m_client->connectToHost();
 
@@ -239,12 +349,14 @@ void MqttManager::login(QString userId, QString password) {
         }
     }
 
+    cleanupExpiredPendingDeletions();
+
     qDebug() << "--- 正在查询数据库 --- 账号:" << userId << "密码:" << password;
 
     // 3. 执行查询
     QSqlQuery query(m_db);
     // 使用占位符防止 SQL 注入，同时也避免了手动拼接引号的麻烦
-    query.prepare("SELECT userId, userName, password FROM users WHERE userId = :id AND password = :pwd");
+    query.prepare("SELECT userId, userName, password, pendingDeletion, deleteAfter FROM users WHERE userId = :id AND password = :pwd");
     query.bindValue(":id", userId.trimmed());
     query.bindValue(":pwd", password);
 
@@ -256,6 +368,25 @@ void MqttManager::login(QString userId, QString password) {
 
     // 4. 处理结果
     if (query.next()) {
+        const bool pendingDeletion = query.value("pendingDeletion").toInt() == 1;
+        const QDateTime deleteAfter = QDateTime::fromString(query.value("deleteAfter").toString(), Qt::ISODate);
+
+        if (pendingDeletion && deleteAfter.isValid() && deleteAfter <= QDateTime::currentDateTime()) {
+            deleteAccountData(query.value("userId").toString());
+            setLoggedIn(false);
+            emit loginFailed();
+            emit authNotice("该账户的注销已生效，相关数据已清理");
+            return;
+        }
+
+        if (pendingDeletion) {
+            QSqlQuery restoreQuery(m_db);
+            restoreQuery.prepare("UPDATE users SET pendingDeletion = 0, deleteRequestedAt = '', deleteAfter = '' WHERE userId = ?");
+            restoreQuery.bindValue(0, query.value("userId").toString());
+            restoreQuery.exec();
+            emit authNotice("已为你取消注销申请，账户和数据均已恢复");
+        }
+
         // 登录成功：填充当前用户信息
         m_currentUser.userId = query.value("userId").toString();
         m_currentUser.userName = query.value("userName").toString();
@@ -265,43 +396,268 @@ void MqttManager::login(QString userId, QString password) {
 
         // 加载大场景列表
         loadHomes();
+        setLoggedIn(true);
+        emit loginSucceeded();
     } else {
         qDebug() << "登录失败";
+        setLoggedIn(false);
         emit loginFailed();
     }
 }
 
+void MqttManager::registerUser(QString userName, QString userId, QString password) {
+    userName = userName.trimmed();
+    userId = userId.trimmed();
+
+    if (userName.isEmpty()) {
+        emit registerFailed("用户名不能为空");
+        return;
+    }
+    if (userId.isEmpty()) {
+        emit registerFailed("账号不能为空");
+        return;
+    }
+    if (!QRegularExpression("^[A-Za-z0-9_]{4,20}$").match(userId).hasMatch()) {
+        emit registerFailed("账号需为4-20位字母、数字或下划线");
+        return;
+    }
+    if (password.length() < 6) {
+        emit registerFailed("密码长度至少为6位");
+        return;
+    }
+    if (!m_db.isOpen() && !m_db.open()) {
+        emit registerFailed("数据库不可用，请稍后重试");
+        return;
+    }
+
+    QSqlQuery checkQuery(m_db);
+    checkQuery.prepare("SELECT COUNT(*) FROM users WHERE userId = ?");
+    checkQuery.bindValue(0, userId);
+    if (!checkQuery.exec()) {
+        emit registerFailed("注册失败，请稍后重试");
+        return;
+    }
+    if (checkQuery.next() && checkQuery.value(0).toInt() > 0) {
+        emit registerFailed("账号已存在，请更换一个账号");
+        return;
+    }
+
+    QSqlQuery insertQuery(m_db);
+    insertQuery.prepare("INSERT INTO users (userId, userName, password) VALUES (?, ?, ?)");
+    insertQuery.bindValue(0, userId);
+    insertQuery.bindValue(1, userName);
+    insertQuery.bindValue(2, password);
+    if (!insertQuery.exec()) {
+        qDebug() << "注册失败:" << insertQuery.lastError().text();
+        emit registerFailed("注册失败，请稍后重试");
+        return;
+    }
+
+    emit registerSucceeded();
+}
+
+QVariantMap MqttManager::getLoginConfig() const {
+    QVariantMap config;
+    config["userId"] = "";
+    config["password"] = "";
+    config["remember"] = false;
+    config["autoLogin"] = false;
+
+    QFile file(loginConfigPath());
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
+        return config;
+    }
+
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!doc.isObject()) {
+        return config;
+    }
+
+    const QJsonObject obj = doc.object();
+    config["userId"] = obj.value("userId").toString();
+    config["password"] = obj.value("password").toString();
+    config["remember"] = obj.value("remember").toBool(false);
+    config["autoLogin"] = obj.value("autoLogin").toBool(false);
+    if (!config.value("remember").toBool()) {
+        config["password"] = "";
+        config["autoLogin"] = false;
+    }
+    return config;
+}
+
+void MqttManager::saveLoginConfig(QString userId, QString password, bool remember, bool autoLogin) {
+    QJsonObject obj;
+    obj["userId"] = userId.trimmed();
+    obj["password"] = remember ? password : "";
+    obj["remember"] = remember;
+    obj["autoLogin"] = remember && autoLogin;
+
+    QFile file(loginConfigPath());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        qDebug() << "保存登录配置失败:" << file.fileName();
+        return;
+    }
+    file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+    file.close();
+}
+
+void MqttManager::clearLoginConfig() {
+    saveLoginConfig("", "", false, false);
+}
+
+void MqttManager::logout() {
+    if (!m_currentSubscription.isEmpty()) {
+        m_client->unsubscribe(m_currentSubscription);
+        m_currentSubscription.clear();
+    }
+
+    m_currentUser = UserInfo{};
+    m_currentUser.currentHomeIndex = -1;
+    m_currentUser.currentSceneIndex = -1;
+    m_todayTotalEnergy = 0.0;
+    setLoggedIn(false);
+
+    emit currentUserNameChanged();
+    emit currentHomeChanged();
+    emit currentSceneChanged();
+    emit deviceListChanged();
+    emit todayEnergyChanged();
+}
+
+bool MqttManager::deleteCurrentAccount() {
+    if (m_currentUser.userId.trimmed().isEmpty()) {
+        return false;
+    }
+    if (!m_db.isOpen() && !m_db.open()) {
+        return false;
+    }
+
+    const QString userId = m_currentUser.userId.trimmed();
+    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime deleteAfter = now.addDays(7);
+
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE users SET pendingDeletion = 1, deleteRequestedAt = ?, deleteAfter = ? WHERE userId = ?");
+    q.bindValue(0, now.toString(Qt::ISODate));
+    q.bindValue(1, deleteAfter.toString(Qt::ISODate));
+    q.bindValue(2, userId);
+    if (!q.exec()) {
+        return false;
+    }
+
+    clearLoginConfig();
+    logout();
+    emit authNotice("已提交注销申请，7天内重新登录可自动撤销");
+    return true;
+}
+
+void MqttManager::cleanupExpiredPendingDeletions() {
+    if (!m_db.isOpen() && !m_db.open()) {
+        return;
+    }
+
+    QSqlQuery q(m_db);
+    q.prepare("SELECT userId, deleteAfter FROM users WHERE pendingDeletion = 1");
+    if (!q.exec()) {
+        return;
+    }
+
+    const QDateTime now = QDateTime::currentDateTime();
+    QStringList expiredUsers;
+    while (q.next()) {
+        const QDateTime deleteAfter = QDateTime::fromString(q.value("deleteAfter").toString(), Qt::ISODate);
+        if (deleteAfter.isValid() && deleteAfter <= now) {
+            expiredUsers << q.value("userId").toString();
+        }
+    }
+
+    for (const QString &userId : expiredUsers) {
+        deleteAccountData(userId);
+    }
+}
+
+bool MqttManager::deleteAccountData(const QString &userId) {
+    if (userId.trimmed().isEmpty()) {
+        return false;
+    }
+    if (!m_db.isOpen() && !m_db.open()) {
+        return false;
+    }
+    if (!m_db.transaction()) {
+        return false;
+    }
+
+    QSqlQuery q1(m_db);
+    q1.prepare("DELETE FROM devices WHERE userId = ?");
+    q1.bindValue(0, userId);
+    const bool ok1 = q1.exec();
+
+    QSqlQuery q2(m_db);
+    q2.prepare("DELETE FROM scenes WHERE userId = ?");
+    q2.bindValue(0, userId);
+    const bool ok2 = q2.exec();
+
+    QSqlQuery q3(m_db);
+    q3.prepare("DELETE FROM homes WHERE userId = ?");
+    q3.bindValue(0, userId);
+    const bool ok3 = q3.exec();
+
+    QSqlQuery q4(m_db);
+    q4.prepare("DELETE FROM energy_daily WHERE userId = ?");
+    q4.bindValue(0, userId);
+    const bool ok4 = q4.exec();
+
+    QSqlQuery q5(m_db);
+    q5.prepare("DELETE FROM users WHERE userId = ?");
+    q5.bindValue(0, userId);
+    const bool ok5 = q5.exec();
+
+    if (!ok1 || !ok2 || !ok3 || !ok4 || !ok5) {
+        m_db.rollback();
+        return false;
+    }
+    return m_db.commit();
+}
+
 void MqttManager::loadHomes() {
     if (m_db.isOpen()) {
-        // 数据迁移：如果没有大场景，创建默认"家"
+        // 数据迁移：仅当存在旧场景数据但缺失 home 层时，补一个默认"家"
         QSqlQuery checkHomes(m_db);
-        checkHomes.exec("SELECT COUNT(*) FROM homes WHERE userId = '" + m_currentUser.userId + "'");
+        checkHomes.prepare("SELECT COUNT(*) FROM homes WHERE userId = ?");
+        checkHomes.bindValue(0, m_currentUser.userId);
         if (checkHomes.next() && checkHomes.value(0).toInt() == 0) {
-            QString defaultHomeId = m_currentUser.userId + "_home";
-            QString today = QDate::currentDate().toString("yyyy-MM-dd");
-            QSqlQuery insertHome(m_db);
-            insertHome.prepare("INSERT INTO homes (homeId, userId, homeName, alias, todayEnergy, recordDate) VALUES (?, ?, ?, ?, 0, ?)");
-            insertHome.bindValue(0, defaultHomeId);
-            insertHome.bindValue(1, m_currentUser.userId);
-            insertHome.bindValue(2, "家");
-            insertHome.bindValue(3, "home");
-            insertHome.bindValue(4, today);
-            insertHome.exec();
+            QSqlQuery checkLegacyScenes(m_db);
+            checkLegacyScenes.prepare("SELECT COUNT(*) FROM scenes WHERE userId = ?");
+            checkLegacyScenes.bindValue(0, m_currentUser.userId);
+            const bool hasLegacyScenes =
+                checkLegacyScenes.exec() && checkLegacyScenes.next() && checkLegacyScenes.value(0).toInt() > 0;
 
-            // 将现有场景归到默认家
-            QSqlQuery updateScenes(m_db);
-            updateScenes.prepare("UPDATE scenes SET homeId = ? WHERE userId = ? AND (homeId IS NULL OR homeId = '')");
-            updateScenes.bindValue(0, defaultHomeId);
-            updateScenes.bindValue(1, m_currentUser.userId);
-            updateScenes.exec();
+            if (hasLegacyScenes) {
+                QString defaultHomeId = m_currentUser.userId + "_home";
+                QString today = QDate::currentDate().toString("yyyy-MM-dd");
+                QSqlQuery insertHome(m_db);
+                insertHome.prepare("INSERT INTO homes (homeId, userId, homeName, alias, todayEnergy, recordDate) VALUES (?, ?, ?, ?, 0, ?)");
+                insertHome.bindValue(0, defaultHomeId);
+                insertHome.bindValue(1, m_currentUser.userId);
+                insertHome.bindValue(2, "家");
+                insertHome.bindValue(3, "home");
+                insertHome.bindValue(4, today);
+                insertHome.exec();
 
-            // 更新设备的 homeId
-            QSqlQuery updateDevices(m_db);
-            updateDevices.prepare("UPDATE devices SET homeId = (SELECT homeId FROM scenes WHERE scenes.sceneId = devices.sceneId) WHERE devices.sceneId IN (SELECT sceneId FROM scenes WHERE scenes.userId = ?)");
-            updateDevices.bindValue(0, m_currentUser.userId);
-            updateDevices.exec();
+                QSqlQuery updateScenes(m_db);
+                updateScenes.prepare("UPDATE scenes SET homeId = ? WHERE userId = ? AND (homeId IS NULL OR homeId = '')");
+                updateScenes.bindValue(0, defaultHomeId);
+                updateScenes.bindValue(1, m_currentUser.userId);
+                updateScenes.exec();
 
-            qDebug() << "[迁移] 已创建默认大场景并将现有数据归入";
+                QSqlQuery updateDevices(m_db);
+                updateDevices.prepare("UPDATE devices SET homeId = (SELECT homeId FROM scenes WHERE scenes.sceneId = devices.sceneId) WHERE devices.sceneId IN (SELECT sceneId FROM scenes WHERE scenes.userId = ?)");
+                updateDevices.bindValue(0, m_currentUser.userId);
+                updateDevices.exec();
+
+                qDebug() << "[迁移] 已创建默认大场景并将现有数据归入";
+            }
         }
 
         m_currentUser.homes.clear();
@@ -325,12 +681,12 @@ while (homeQuery.next()) {
                 if (home.city.isEmpty()) {
                     home.province = "广东";
                     home.city = "东莞";
-                    home.district = "松山湖";
+                    home.district.clear();
                     QSqlQuery updateLoc(m_db);
                     updateLoc.prepare("UPDATE homes SET province = ?, city = ?, district = ? WHERE homeId = ?");
                     updateLoc.bindValue(0, "广东");
                     updateLoc.bindValue(1, "东莞");
-                    updateLoc.bindValue(2, "松山湖");
+                    updateLoc.bindValue(2, "");
                     updateLoc.bindValue(3, home.homeId);
                     updateLoc.exec();
                 }
@@ -339,6 +695,13 @@ while (homeQuery.next()) {
 
                 QString today = QDate::currentDate().toString("yyyy-MM-dd");
                 if (home.recordDate != today) {
+                    QSqlQuery ins(m_db);
+                    ins.prepare("INSERT OR REPLACE INTO energy_daily (userId, scope, homeId, sceneId, date, energy) VALUES (?, 'home', ?, '', ?, ?)");
+                    ins.bindValue(0, m_currentUser.userId);
+                    ins.bindValue(1, home.homeId);
+                    ins.bindValue(2, home.recordDate);
+                    ins.bindValue(3, home.todayEnergy);
+                    ins.exec();
                     home.todayEnergy = 0.0;
                     home.recordDate = today;
                     QSqlQuery updateQuery(m_db);
@@ -368,6 +731,24 @@ while (homeQuery.next()) {
                         scene.todayEnergy = sceneQuery.value("todayEnergy").toDouble();
                         scene.recordDate = sceneQuery.value("recordDate").toString();
 
+                        if (scene.recordDate != today) {
+                            QSqlQuery ins(m_db);
+                            ins.prepare("INSERT OR REPLACE INTO energy_daily (userId, scope, homeId, sceneId, date, energy) VALUES (?, 'scene', ?, ?, ?, ?)");
+                            ins.bindValue(0, m_currentUser.userId);
+                            ins.bindValue(1, home.homeId);
+                            ins.bindValue(2, scene.sceneId);
+                            ins.bindValue(3, scene.recordDate);
+                            ins.bindValue(4, scene.todayEnergy);
+                            ins.exec();
+                            scene.todayEnergy = 0.0;
+                            scene.recordDate = today;
+                            QSqlQuery updateQuery(m_db);
+                            updateQuery.prepare("UPDATE scenes SET todayEnergy = 0, recordDate = ? WHERE sceneId = ?");
+                            updateQuery.bindValue(0, today);
+                            updateQuery.bindValue(1, scene.sceneId);
+                            updateQuery.exec();
+                        }
+
                         // 加载该小场景的设备
                         QSqlQuery devQuery(m_db);
                         devQuery.prepare("SELECT deviceId, alias, type, location, setting FROM devices WHERE sceneId = :sid");
@@ -382,7 +763,20 @@ while (homeQuery.next()) {
                                 dev.location = devQuery.value("location").toString();
                                 dev.homeId = home.homeId;
                                 dev.sceneId = scene.sceneId;
-                                dev.settings = QJsonDocument::fromJson(devQuery.value("setting").toString().toUtf8()).toVariant().toMap();
+                                dev.settings = sanitizeDeviceSettingMap(QJsonDocument::fromJson(devQuery.value("setting").toString().toUtf8()).toVariant().toMap());
+                                if (!dev.settings.contains("ratedPowerW")) {
+                                    if (dev.type == "Light") dev.settings["ratedPowerW"] = 50.0;
+                                    else if (dev.type == "Curtain") dev.settings["ratedPowerW"] = 50.0;
+                                    else if (dev.type == "TV") dev.settings["ratedPowerW"] = 120.0;
+                                    else if (dev.type == "Speaker") dev.settings["ratedPowerW"] = 30.0;
+                                    else if (dev.type == "Camera") dev.settings["ratedPowerW"] = 10.0;
+                                    else if (dev.type == "Fan") dev.settings["ratedPowerW"] = 60.0;
+                                    else if (dev.type == "Heater") dev.settings["ratedPowerW"] = 1200.0;
+                                    else if (dev.type == "Lock") dev.settings["ratedPowerW"] = 5.0;
+                                    else if (dev.type == "SensorTempHumi") dev.settings["ratedPowerW"] = 1.0;
+                                    else if (dev.type == "AC") dev.settings["ratedPowerW"] = 800.0;
+                                    else if (dev.type == "Plug") dev.settings["ratedPowerW"] = 0.0;
+                                }
                                 scene.devices << dev;
                             }
                         }
@@ -393,11 +787,23 @@ while (homeQuery.next()) {
             }
         }
 
+        seedEnergyDailyIfEmpty();
+
         emit currentUserNameChanged();
 
         // 初始化索引
         if (!m_currentUser.homes.isEmpty()) {
             setCurrentHomeIndex(0);
+        } else {
+            m_currentUser.currentHomeIndex = -1;
+            m_currentUser.currentSceneIndex = -1;
+            if (!m_currentSubscription.isEmpty()) {
+                m_client->unsubscribe(m_currentSubscription);
+                m_currentSubscription.clear();
+            }
+            emit currentHomeChanged();
+            emit currentSceneChanged();
+            emit deviceListChanged();
         }
     }
 }
@@ -451,7 +857,7 @@ void MqttManager::loadScenes() {
                         dev.alias = devQuery.value("alias").toString();
                         dev.type = devQuery.value("type").toString();
                         dev.location = devQuery.value("location").toString();
-                        dev.settings = QJsonDocument::fromJson(devQuery.value("setting").toString().toUtf8()).toVariant().toMap();
+                        dev.settings = sanitizeDeviceSettingMap(QJsonDocument::fromJson(devQuery.value("setting").toString().toUtf8()).toVariant().toMap());
 
                         scene.devices << dev;
                     }
@@ -464,43 +870,226 @@ void MqttManager::loadScenes() {
 }
 
 void MqttManager::addHome(QString homeName, QString alias) {
-    addHomeWithCity(homeName, alias, "东莞 松山湖");
+    addHomeWithLocation(homeName, alias, "广东", "东莞", "");
 }
 
 void MqttManager::addHomeWithCity(QString homeName, QString alias, QString city) {
-    if (m_currentUser.userId.isEmpty()) return;
+    QString province = "广东";
+    QString cityName = "东莞";
+    QString district;
 
-    QString homeId = m_currentUser.userId + "_" + alias.toLower();
+    QStringList parts = city.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+    if (parts.size() == 1) {
+        cityName = parts[0];
+    } else if (parts.size() >= 2) {
+        cityName = parts[0];
+        district = parts[1];
+    }
+
+    addHomeWithLocation(homeName, alias, province, cityName, district);
+}
+
+void MqttManager::addHomeWithLocation(QString homeName, QString alias, QString province, QString city, QString district) {
+    if (m_currentUser.userId.isEmpty()) return;
+    const bool wasEmpty = m_currentUser.homes.isEmpty();
+    homeName = homeName.trimmed();
+    alias = alias.trimmed().toLower();
+    province = province.trimmed();
+    city = city.trimmed();
+    district = district.trimmed();
+    if (homeName.isEmpty() || alias.isEmpty()) return;
+    if (province.isEmpty()) province = "广东";
+    if (city.isEmpty()) city = "东莞";
+
+    QString homeId = m_currentUser.userId + "_" + alias;
     QString today = QDate::currentDate().toString("yyyy-MM-dd");
 
     QSqlQuery query(m_db);
-    query.prepare("INSERT INTO homes (homeId, userId, homeName, alias, city, todayEnergy, recordDate) VALUES (?, ?, ?, ?, ?, 0, ?)");
+    query.prepare("INSERT INTO homes (homeId, userId, homeName, alias, province, city, district, todayEnergy, recordDate) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)");
     query.bindValue(0, homeId);
     query.bindValue(1, m_currentUser.userId);
     query.bindValue(2, homeName);
-    query.bindValue(3, alias.toLower());
-    query.bindValue(4, city);
-    query.bindValue(5, today);
+    query.bindValue(3, alias);
+    query.bindValue(4, province);
+    query.bindValue(5, city);
+    query.bindValue(6, district);
+    query.bindValue(7, today);
 
     if (query.exec()) {
         HomeInfo home;
         home.homeId = homeId;
         home.homeName = homeName;
-        home.alias = alias.toLower();
+        home.alias = alias;
+        home.province = province;
         home.city = city;
+        home.district = district;
         home.todayEnergy = 0.0;
         home.recordDate = today;
         m_currentUser.homes.append(home);
+        if (wasEmpty) {
+            setCurrentHomeIndex(m_currentUser.homes.size() - 1);
+        } else {
+            emit currentHomeChanged();
+        }
         emit currentUserNameChanged();
+        emit homeCreated(wasEmpty);
     }
 }
 
+int MqttManager::getHomeCount() const {
+    return m_currentUser.homes.size();
+}
+
+QString MqttManager::getHomeNameByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return "";
+    return m_currentUser.homes[index].homeName;
+}
+
+QString MqttManager::getHomeLocationByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return "";
+    const auto &h = m_currentUser.homes[index];
+    QStringList parts;
+    if (!h.province.trimmed().isEmpty()) parts << h.province.trimmed();
+    if (!h.city.trimmed().isEmpty()) parts << h.city.trimmed();
+    if (!h.district.trimmed().isEmpty()) parts << h.district.trimmed();
+    return parts.join(" ");
+}
+
+int MqttManager::getHomeSceneCountByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return 0;
+    return m_currentUser.homes[index].scenes.size();
+}
+
+int MqttManager::getHomeDeviceCountByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return 0;
+    const auto &home = m_currentUser.homes[index];
+    int total = 0;
+    for (const auto &scene : home.scenes) total += scene.devices.size();
+    return total;
+}
+
+double MqttManager::getHomeTodayEnergyByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return 0.0;
+    return m_currentUser.homes[index].todayEnergy;
+}
+
+QString MqttManager::getHomeRecordDateByIndex(int index) const {
+    if (index < 0 || index >= m_currentUser.homes.size()) return "";
+    return m_currentUser.homes[index].recordDate;
+}
+
+void MqttManager::updateHomeName(int homeIndex, QString newHomeName) {
+    if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return;
+    const HomeInfo &home = m_currentUser.homes[homeIndex];
+    updateHomeProfile(homeIndex, newHomeName, home.province, home.city, home.district);
+}
+
+void MqttManager::updateHomeProfile(int homeIndex, QString newHomeName, QString province, QString city, QString district) {
+    if (m_currentUser.userId.isEmpty()) return;
+    if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return;
+    newHomeName = newHomeName.trimmed();
+    if (newHomeName.isEmpty()) return;
+    province = province.trimmed();
+    city = city.trimmed();
+    district = district.trimmed();
+    if (province.isEmpty()) province = "广东";
+    if (city.isEmpty()) city = "东莞";
+
+    const QString homeId = m_currentUser.homes[homeIndex].homeId;
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE homes SET homeName = ?, province = ?, city = ?, district = ? WHERE homeId = ? AND userId = ?");
+    query.bindValue(0, newHomeName);
+    query.bindValue(1, province);
+    query.bindValue(2, city);
+    query.bindValue(3, district);
+    query.bindValue(4, homeId);
+    query.bindValue(5, m_currentUser.userId);
+
+    if (query.exec()) {
+        m_currentUser.homes[homeIndex].homeName = newHomeName;
+        m_currentUser.homes[homeIndex].province = province;
+        m_currentUser.homes[homeIndex].city = city;
+        m_currentUser.homes[homeIndex].district = district;
+        emit currentUserNameChanged();
+        emit currentHomeChanged();
+        if (homeIndex == m_currentUser.currentHomeIndex) updateWeather();
+    }
+}
+
+void MqttManager::deleteHome(int homeIndex) {
+    if (m_currentUser.userId.isEmpty()) return;
+    if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return;
+
+    const QString homeId = m_currentUser.homes[homeIndex].homeId;
+
+    if (!m_db.transaction()) return;
+
+    QSqlQuery q1(m_db);
+    q1.prepare("DELETE FROM devices WHERE homeId = ?");
+    q1.bindValue(0, homeId);
+    const bool ok1 = q1.exec();
+
+    QSqlQuery q2(m_db);
+    q2.prepare("DELETE FROM scenes WHERE homeId = ? AND userId = ?");
+    q2.bindValue(0, homeId);
+    q2.bindValue(1, m_currentUser.userId);
+    const bool ok2 = q2.exec();
+
+    QSqlQuery q3(m_db);
+    q3.prepare("DELETE FROM homes WHERE homeId = ? AND userId = ?");
+    q3.bindValue(0, homeId);
+    q3.bindValue(1, m_currentUser.userId);
+    const bool ok3 = q3.exec();
+
+    if (!ok1 || !ok2 || !ok3) {
+        m_db.rollback();
+        return;
+    }
+    if (!m_db.commit()) return;
+
+    m_currentUser.homes.removeAt(homeIndex);
+
+    if (m_currentUser.homes.isEmpty()) {
+        m_currentUser.currentHomeIndex = -1;
+        m_currentUser.currentSceneIndex = -1;
+        if (!m_currentSubscription.isEmpty()) {
+            m_client->unsubscribe(m_currentSubscription);
+            m_currentSubscription.clear();
+        }
+        emit currentUserNameChanged();
+        emit currentHomeChanged();
+        emit currentSceneChanged();
+        emit deviceListChanged();
+        return;
+    }
+
+    int hIdx = m_currentUser.currentHomeIndex;
+    if (hIdx == homeIndex) {
+        if (homeIndex >= m_currentUser.homes.size()) hIdx = m_currentUser.homes.size() - 1;
+    } else if (hIdx > homeIndex) {
+        hIdx -= 1;
+    }
+    m_currentUser.currentHomeIndex = hIdx;
+    m_currentUser.currentSceneIndex = -1;
+
+    loadAllDevicesForCurrentHome();
+    updateMqttSubscription();
+
+    emit currentUserNameChanged();
+    emit currentHomeChanged();
+    emit currentSceneChanged();
+    emit deviceListChanged();
+}
+
 QString MqttManager::getHomeCity() const {
-    if (m_currentUser.homes.isEmpty() || m_currentUser.currentHomeIndex < 0) return "广东 东莞 松山湖";
-    if (m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "广东 东莞 松山湖";
+    if (m_currentUser.homes.isEmpty() || m_currentUser.currentHomeIndex < 0) return "";
+    if (m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
     const HomeInfo &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
-    if (home.city.isEmpty()) return "广东 东莞 松山湖";
-    return home.province + " " + home.city + " " + home.district;
+    QStringList parts;
+    if (!home.province.trimmed().isEmpty()) parts << home.province.trimmed();
+    if (!home.city.trimmed().isEmpty()) parts << home.city.trimmed();
+    if (!home.district.trimmed().isEmpty()) parts << home.district.trimmed();
+    return parts.join(" ");
 }
 
 QString MqttManager::getHomeCityForApi() const {
@@ -561,98 +1150,112 @@ void MqttManager::updateWeather() {
     }
     firstTime = false;
 
-    qDebug() << "[天气] SSL支持状态:" << QSslSocket::supportsSsl();
+    QString province = "广东";
+    QString city = "东莞";
+    QString district;
+    if (!m_currentUser.homes.isEmpty()
+        && m_currentUser.currentHomeIndex >= 0
+        && m_currentUser.currentHomeIndex < m_currentUser.homes.size()) {
+        const HomeInfo &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+        if (!home.province.isEmpty()) province = home.province;
+        if (!home.city.isEmpty()) city = home.city;
+        if (!home.district.isEmpty()) district = home.district;
+    }
 
-    // 使用城市ID (101281601 = 东莞)
-    QString locationId = "101281601";
+    m_weatherDistrict = district;
     QString apiKey = "5530085f691e44038a50dd0d9c71e689";
+    QString lookupKeyword = city;
+    QString adminRegion = province;
 
-    // 使用专属API Host
     QString apiHost = "nj2tuq4tn5.re.qweatherapi.com";
-    QString urlStr = QString("https://%1/v7/weather/3d?location=%2&lang=zh")
-                     .arg(apiHost)
-                     .arg(locationId);
-
-    qDebug() << "[天气] 请求URL:" << urlStr;
+    QUrl url(QString("https://%1/geo/v2/city/lookup").arg(apiHost));
+    QUrlQuery query;
+    query.addQueryItem("location", lookupKeyword);
+    if (!adminRegion.isEmpty()) query.addQueryItem("adm", adminRegion);
+    query.addQueryItem("range", "cn");
+    query.addQueryItem("number", "1");
+    query.addQueryItem("lang", "zh");
+    url.setQuery(query);
 
     QNetworkRequest request;
-    request.setUrl(QUrl(urlStr));
-    // 请求Gzip压缩数据
+    request.setUrl(url);
     request.setRawHeader("Accept-Encoding", "gzip");
     request.setRawHeader("X-QW-Api-Key", apiKey.toUtf8());
     request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
 
-    qDebug() << "[天气] API Key认证头:" << request.rawHeader("X-QW-Api-Key");
-
     QNetworkReply *reply = m_networkManager->get(request);
-    qDebug() << "[天气] 网络请求已发送";
-
-connect(reply, &QNetworkReply::finished, this, &MqttManager::onWeatherReplied, Qt::QueuedConnection);
+    reply->setProperty("weatherRequestType", "geo");
+    reply->setProperty("weatherApiKey", apiKey);
+    reply->setProperty("weatherDistrict", district);
+    reply->setProperty("weatherHomeIndex", m_currentUser.currentHomeIndex);
+    connect(reply, &QNetworkReply::finished, this, &MqttManager::onWeatherReplied, Qt::QueuedConnection);
 }
 
 void MqttManager::onWeatherReplied() {
     QNetworkReply *reply = qobject_cast<QNetworkReply*>(sender());
     if (!reply) return;
 
-    qDebug() << "[天气] 收到响应";
+    const QString requestType = reply->property("weatherRequestType").toString();
     int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    qDebug() << "[天气] HTTP状态码:" << statusCode;
 
-    if (reply->error() != QNetworkReply::NoError) {
-        qDebug() << "[天气] 请求失败:" << reply->errorString();
+    int requestHomeIndex = reply->property("weatherHomeIndex").toInt();
+    if (requestHomeIndex != m_currentUser.currentHomeIndex) {
+        qDebug() << "[天气] 忽略过期响应，requestHomeIndex =" << requestHomeIndex
+                 << "currentHomeIndex =" << m_currentUser.currentHomeIndex;
         reply->deleteLater();
         return;
     }
 
-    // 读取返回数据
-    QByteArray data = reply->readAll();
-    qDebug() << "[天气] 返回数据前20字节:" << data.left(20);
-
-    // Gzip解压逻辑
-    if (data.size() >= 2 && (uchar)data[0] == 0x1f && (uchar)data[1] == 0x8b) {
-        qDebug() << "[天气] 检测到Gzip格式，开始解压...";
-
-        z_stream strm;
-        memset(&strm, 0, sizeof(z_stream));
-        strm.zalloc = Z_NULL;
-        strm.zfree = Z_NULL;
-        strm.opaque = Z_NULL;
-        strm.avail_in = data.size();
-        strm.next_in = (Bytef*)data.data();
-
-        int ret = inflateInit2(&strm, 15 + 32);
-        if (ret != Z_OK) {
-            qDebug() << "[天气] zlib初始化失败:" << ret;
-            reply->deleteLater();
-            return;
-        }
-
-        QByteArray result;
-        char outBuffer[4096];
-        do {
-            strm.avail_out = sizeof(outBuffer);
-            strm.next_out = (Bytef*)outBuffer;
-            ret = inflate(&strm, Z_NO_FLUSH);
-
-            if (ret == Z_STREAM_ERROR || ret == Z_NEED_DICT || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
-                qDebug() << "[天气] 解压过程错误:" << ret;
-                inflateEnd(&strm);
-                reply->deleteLater();
-                return;
-            }
-
-            int bytesUncompressed = sizeof(outBuffer) - strm.avail_out;
-            if (bytesUncompressed > 0) {
-                result.append(outBuffer, bytesUncompressed);
-            }
-        } while (strm.avail_out == 0);
-
-        inflateEnd(&strm);
-        data = result;
-        qDebug() << "[天气] Gzip解压成功，长度:" << data.size();
+    if (reply->error() != QNetworkReply::NoError) {
+        qDebug() << "[天气] 请求失败:" << requestType << reply->errorString();
+        reply->deleteLater();
+        return;
     }
 
-    qDebug() << "[天气] 解压后数据前100字节:" << data.left(100);
+    auto unpackPayload = [&](QByteArray data) -> QByteArray {
+        if (data.size() >= 2 && (uchar)data[0] == 0x1f && (uchar)data[1] == 0x8b) {
+            z_stream strm;
+            memset(&strm, 0, sizeof(z_stream));
+            strm.zalloc = Z_NULL;
+            strm.zfree = Z_NULL;
+            strm.opaque = Z_NULL;
+            strm.avail_in = data.size();
+            strm.next_in = (Bytef*)data.data();
+
+            int ret = inflateInit2(&strm, 15 + 32);
+            if (ret != Z_OK) {
+                qDebug() << "[天气] zlib初始化失败:" << ret;
+                return QByteArray();
+            }
+
+            QByteArray result;
+            char outBuffer[4096];
+            do {
+                strm.avail_out = sizeof(outBuffer);
+                strm.next_out = (Bytef*)outBuffer;
+                ret = inflate(&strm, Z_NO_FLUSH);
+
+                if (ret == Z_STREAM_ERROR || ret == Z_NEED_DICT || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
+                    qDebug() << "[天气] 解压过程错误:" << ret;
+                    inflateEnd(&strm);
+                    return QByteArray();
+                }
+
+                int bytesUncompressed = sizeof(outBuffer) - strm.avail_out;
+                if (bytesUncompressed > 0) result.append(outBuffer, bytesUncompressed);
+            } while (strm.avail_out == 0);
+
+            inflateEnd(&strm);
+            data = result;
+        }
+        return data;
+    };
+
+    QByteArray data = unpackPayload(reply->readAll());
+    if (data.isEmpty()) {
+        reply->deleteLater();
+        return;
+    }
 
     QJsonDocument doc = QJsonDocument::fromJson(data);
     if (!doc.isObject()) {
@@ -663,30 +1266,70 @@ void MqttManager::onWeatherReplied() {
 
     QJsonObject root = doc.object();
     QString code = root["code"].toString();
-    qDebug() << "[天气] API返回码:" << code;
 
-    if (code == "200") {
-        if (root.contains("daily") && root["daily"].isArray()) {
-            QJsonArray daily = root["daily"].toArray();
-            if (!daily.isEmpty()) {
-                QJsonObject today = daily[0].toObject();
-                QString tempMin = today["tempMin"].toString();
-                QString tempMax = today["tempMax"].toString();
-                m_weatherStatus = today["textDay"].toString();
-                m_weatherTemp = (tempMin.toInt() + tempMax.toInt()) / 2;
-
-                QString textDay = today["textDay"].toString();
-                if (textDay.contains("晴")) m_weatherIcon = "sunny";
-                else if (textDay.contains("云") || textDay.contains("阴")) m_weatherIcon = "cloudy";
-                else if (textDay.contains("雨")) m_weatherIcon = "rainy";
-                else m_weatherIcon = "cloudy";
-
-                qDebug() << "[天气] 解析成功:" << m_weatherStatus << " " << tempMin << "~" << tempMax << "℃";
-                emit weatherDataChanged();
-            }
-        }
-    } else {
+    if (code != "200") {
         qDebug() << "[天气] 接口错误:" << root["message"].toString();
+        reply->deleteLater();
+        return;
+    }
+
+    if (requestType == "geo") {
+        QJsonArray locations = root["location"].toArray();
+        if (locations.isEmpty()) {
+            qDebug() << "[天气] 地理查询无结果";
+            reply->deleteLater();
+            return;
+        }
+
+        QJsonObject firstLocation = locations[0].toObject();
+        QString locationId = firstLocation["id"].toString();
+        m_weatherDistrict = reply->property("weatherDistrict").toString();
+
+        QString apiKey = reply->property("weatherApiKey").toString();
+        QString apiHost = "nj2tuq4tn5.re.qweatherapi.com";
+        QString urlStr = QString("https://%1/v7/weather/now?location=%2&lang=zh")
+                         .arg(apiHost)
+                         .arg(locationId);
+
+        QNetworkRequest request;
+        request.setUrl(QUrl(urlStr));
+        request.setRawHeader("Accept-Encoding", "gzip");
+        request.setRawHeader("X-QW-Api-Key", apiKey.toUtf8());
+        request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
+
+        QNetworkReply *nowReply = m_networkManager->get(request);
+        nowReply->setProperty("weatherRequestType", "now");
+        nowReply->setProperty("weatherHomeIndex", requestHomeIndex);
+        connect(nowReply, &QNetworkReply::finished, this, &MqttManager::onWeatherReplied, Qt::QueuedConnection);
+
+        reply->deleteLater();
+        return;
+    }
+
+    if (requestType == "now") {
+        QJsonObject now = root["now"].toObject();
+        QString text = now["text"].toString();
+        double temp = now["temp"].toString().toDouble();
+
+        m_weatherStatus = text.isEmpty() ? "未知" : text;
+        m_weatherTemp = qRound(temp);
+
+        if (text.contains("雨夹雪")) m_weatherIcon = "sleet";
+        else if (text.contains("晴间多云") || text.contains("少云")) m_weatherIcon = "partly_cloudy";
+        else if (text.contains("暴雨") || text.contains("大雨") || text.contains("中雨")) m_weatherIcon = "heavy_rain";
+        else if (text.contains("雾")) m_weatherIcon = "fog";
+        else if (text.contains("霾")) m_weatherIcon = "haze";
+        else if (text.contains("扬沙") || text.contains("浮尘") || text.contains("沙尘") || text.contains("尘")) m_weatherIcon = "sand";
+        else if (text.contains("风")) m_weatherIcon = "wind";
+        else if (text.contains("雪")) m_weatherIcon = "snow";
+        else if (text.contains("雷")) m_weatherIcon = "storm";
+        else if (text.contains("雨")) m_weatherIcon = "rainy";
+        else if (text.contains("阴")) m_weatherIcon = "overcast";
+        else if (text.contains("云")) m_weatherIcon = "cloudy";
+        else if (text.contains("晴")) m_weatherIcon = "sunny";
+        else m_weatherIcon = "cloudy";
+
+        emit weatherDataChanged();
     }
 
     reply->deleteLater();
@@ -721,6 +1364,126 @@ void MqttManager::addScene(QString sceneName, QString alias) {
         m_currentUser.homes[m_currentUser.currentHomeIndex].scenes.append(scene);
         emit currentSceneChanged();
     }
+}
+
+int MqttManager::getSceneCount() const {
+    if (m_currentUser.homes.isEmpty()) return 0;
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return 0;
+    return m_currentUser.homes[m_currentUser.currentHomeIndex].scenes.size();
+}
+
+QString MqttManager::getSceneNameByIndex(int index) const {
+    if (m_currentUser.homes.isEmpty()) return "";
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
+    const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (index < 0 || index >= home.scenes.size()) return "";
+    return home.scenes[index].sceneName;
+}
+
+int MqttManager::getSceneDeviceCountByIndex(int index) const {
+    if (m_currentUser.homes.isEmpty()) return 0;
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return 0;
+    const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (index < 0 || index >= home.scenes.size()) return 0;
+    return home.scenes[index].devices.size();
+}
+
+double MqttManager::getSceneTodayEnergyByIndex(int index) const {
+    if (m_currentUser.homes.isEmpty()) return 0.0;
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return 0.0;
+    const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (index < 0 || index >= home.scenes.size()) return 0.0;
+    return home.scenes[index].todayEnergy;
+}
+
+double MqttManager::getSceneTodayEnergy(int homeIndex, int sceneIndex) const {
+    if (m_currentUser.homes.isEmpty()) return 0.0;
+    if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return 0.0;
+    const auto &home = m_currentUser.homes[homeIndex];
+    if (sceneIndex < 0 || sceneIndex >= home.scenes.size()) return 0.0;
+    return home.scenes[sceneIndex].todayEnergy;
+}
+
+QString MqttManager::getSceneRecordDateByIndex(int index) const {
+    if (m_currentUser.homes.isEmpty()) return "";
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
+    const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (index < 0 || index >= home.scenes.size()) return "";
+    return home.scenes[index].recordDate;
+}
+
+void MqttManager::updateSceneName(int sceneIndex, QString newSceneName) {
+    if (m_currentUser.userId.isEmpty()) return;
+    if (m_currentUser.homes.isEmpty()) return;
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return;
+    auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (sceneIndex < 0 || sceneIndex >= home.scenes.size()) return;
+
+    newSceneName = newSceneName.trimmed();
+    if (newSceneName.isEmpty()) return;
+
+    const QString sceneId = home.scenes[sceneIndex].sceneId;
+
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE scenes SET sceneName = ? WHERE sceneId = ? AND userId = ? AND homeId = ?");
+    query.bindValue(0, newSceneName);
+    query.bindValue(1, sceneId);
+    query.bindValue(2, m_currentUser.userId);
+    query.bindValue(3, home.homeId);
+
+    if (query.exec()) {
+        home.scenes[sceneIndex].sceneName = newSceneName;
+        emit currentSceneChanged();
+    }
+}
+
+void MqttManager::deleteScene(int sceneIndex) {
+    if (m_currentUser.userId.isEmpty()) return;
+    if (m_currentUser.homes.isEmpty()) return;
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return;
+    auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+    if (sceneIndex < 0 || sceneIndex >= home.scenes.size()) return;
+
+    const QString sceneId = home.scenes[sceneIndex].sceneId;
+
+    if (!m_db.transaction()) return;
+
+    QSqlQuery q1(m_db);
+    q1.prepare("DELETE FROM devices WHERE sceneId = ?");
+    q1.bindValue(0, sceneId);
+    const bool ok1 = q1.exec();
+
+    QSqlQuery q2(m_db);
+    q2.prepare("DELETE FROM scenes WHERE sceneId = ? AND userId = ? AND homeId = ?");
+    q2.bindValue(0, sceneId);
+    q2.bindValue(1, m_currentUser.userId);
+    q2.bindValue(2, home.homeId);
+    const bool ok2 = q2.exec();
+
+    if (!ok1 || !ok2) {
+        m_db.rollback();
+        return;
+    }
+    if (!m_db.commit()) return;
+
+    home.scenes.removeAt(sceneIndex);
+
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (home.scenes.isEmpty()) {
+        sIdx = -1;
+    } else {
+        if (sIdx == -1) {
+        } else if (sIdx == sceneIndex) {
+            if (sceneIndex >= home.scenes.size()) sIdx = home.scenes.size() - 1;
+        } else if (sIdx > sceneIndex) {
+            sIdx -= 1;
+        }
+    }
+    m_currentUser.currentSceneIndex = sIdx;
+
+    updateMqttSubscription();
+    emit currentSceneChanged();
+    emit deviceListChanged();
 }
 
 void MqttManager::loadDevicesForCurrentScene() {
@@ -760,7 +1523,7 @@ void MqttManager::loadDevicesForCurrentScene() {
                 dev.location = query.value("location").toString();
 
                 QString jsonStr = query.value("setting").toString();
-                dev.settings = QJsonDocument::fromJson(jsonStr.toUtf8()).toVariant().toMap();
+                dev.settings = sanitizeDeviceSettingMap(QJsonDocument::fromJson(jsonStr.toUtf8()).toVariant().toMap());
 
                 currentDevices << dev;
             }
@@ -810,7 +1573,7 @@ void MqttManager::loadAllDevicesForCurrentHome() {
                     dev.sceneId = sid;
 
                     QString jsonStr = query.value("setting").toString();
-                    dev.settings = QJsonDocument::fromJson(jsonStr.toUtf8()).toVariant().toMap();
+                    dev.settings = sanitizeDeviceSettingMap(QJsonDocument::fromJson(jsonStr.toUtf8()).toVariant().toMap());
 
                     scene.devices << dev;
                 }
@@ -833,6 +1596,7 @@ void MqttManager::setCurrentHomeIndex(int index) {
     emit currentHomeChanged();
     emit currentSceneChanged();
     emit deviceListChanged();
+    updateWeather();
 }
 
 void MqttManager::setCurrentSceneIndex(int index) {
@@ -873,7 +1637,109 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
     QString incomingHomeAlias = parts[1];
     QString incomingSceneAlias = parts[2];
     QString incomingDeviceId = parts[3];
+    QString channel = parts.size() >= 5 ? parts[4] : "status";
 
+    QJsonParseError earlyErr;
+    QJsonDocument earlyDoc = QJsonDocument::fromJson(message, &earlyErr);
+    QJsonObject earlyObj = earlyDoc.isObject() ? earlyDoc.object() : QJsonObject();
+
+    auto finalizePendingPairing = [&](bool markOnline, const QJsonObject &payload) -> bool {
+        if (!m_pendingPairingDeviceIds.contains(incomingDeviceId) || !m_pendingDevices.contains(incomingDeviceId)) {
+            return false;
+        }
+
+        const PendingDevice pd = m_pendingDevices.take(incomingDeviceId);
+        m_pendingPairingDeviceIds.remove(incomingDeviceId);
+
+        QVariantMap mergedSetting = sanitizeDeviceSettingMap(pd.setting);
+        if (channel == "status") {
+            mergeSanitizedSettings(mergedSetting, payload.toVariantMap());
+        } else if (payload.contains("setting") && payload.value("setting").isObject()) {
+            mergeSanitizedSettings(mergedSetting, payload.value("setting").toObject().toVariantMap());
+        }
+
+        const bool allowMetaOverride = (channel != "ack");
+        const QString finalAlias = allowMetaOverride ? payload.value("alias").toString(pd.alias) : pd.alias;
+        const QString finalType = allowMetaOverride ? payload.value("type").toString(pd.type) : pd.type;
+        const QString finalLocation = allowMetaOverride ? payload.value("location").toString(pd.location) : pd.location;
+
+        QSqlQuery query(m_db);
+        query.prepare("INSERT INTO devices (deviceId, userId, sceneId, homeId, alias, type, location, setting) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        query.bindValue(0, incomingDeviceId);
+        query.bindValue(1, m_currentUser.userId);
+        query.bindValue(2, pd.sceneId);
+        query.bindValue(3, pd.homeId);
+        query.bindValue(4, finalAlias);
+        query.bindValue(5, finalType);
+        query.bindValue(6, finalLocation);
+        query.bindValue(7, QJsonDocument(QJsonObject::fromVariantMap(mergedSetting)).toJson(QJsonDocument::Compact));
+
+        if (!query.exec()) {
+            emit devicePairingFinished(incomingDeviceId, false, "保存设备信息失败");
+            return false;
+        }
+
+        if (pd.homeIndex >= 0 && pd.homeIndex < m_currentUser.homes.size()) {
+            auto &home = m_currentUser.homes[pd.homeIndex];
+            if (pd.sceneIndex >= 0 && pd.sceneIndex < home.scenes.size()) {
+                bool existsInMemory = false;
+                for (const auto &existingDev : home.scenes[pd.sceneIndex].devices) {
+                    if (existingDev.deviceId == incomingDeviceId) {
+                        existsInMemory = true;
+                        break;
+                    }
+                }
+
+                if (!existsInMemory) {
+                    DeviceInfo newDev;
+                    newDev.deviceId = incomingDeviceId;
+                    newDev.alias = finalAlias;
+                    newDev.type = finalType;
+                    newDev.location = finalLocation;
+                    newDev.homeId = pd.homeId;
+                    newDev.sceneId = pd.sceneId;
+                    newDev.settings = mergedSetting;
+                    newDev.isOnline = markOnline;
+                    newDev.lastSeen = QDateTime::currentSecsSinceEpoch();
+                    home.scenes[pd.sceneIndex].devices.append(newDev);
+                }
+            }
+        }
+
+        emit devicePairingFinished(incomingDeviceId, true, "设备已连接");
+        emit deviceListChanged();
+        qDebug() << "待配网设备已完成接入:" << incomingDeviceId << "trigger:" << channel;
+        return true;
+    };
+
+    // 新配网设备的 ACK 到来时，设备尚未进入正式设备列表，必须先处理。
+    if (channel == "ack") {
+        if (earlyErr.error != QJsonParseError::NoError || !earlyDoc.isObject()) return;
+        const QString ackType = earlyObj.value("type").toString();
+        const QString op = earlyObj.value("op").toString();
+        qDebug() << "收到ACK:" << incomingDeviceId << "op:" << op;
+        if (ackType != "ack") return;
+
+        if (op == "meta" && m_pendingPairingDeviceIds.contains(incomingDeviceId)) {
+            finalizePendingPairing(true, earlyObj);
+        }
+        return;
+    }
+
+    // meta 是 App 主动发起的初始化消息，可能会被自己订阅回显，不能作为成功依据。
+    if (channel == "meta" && m_pendingPairingDeviceIds.contains(incomingDeviceId)) {
+        qDebug() << "忽略待配网设备的meta回显，继续等待 ack/presence/status:" << incomingDeviceId;
+    }
+
+    // 只有设备反向回包才算真实接入成功。
+    if ((channel == "presence" || channel == "status") && m_pendingPairingDeviceIds.contains(incomingDeviceId)) {
+        const bool markOnline = (channel == "presence")
+                                ? earlyObj.value("status").toString() != "offline"
+                                : true;
+        finalizePendingPairing(markOnline, earlyObj);
+    }
+
+    int targetHomeIdx = -1;
     int targetSceneIdx = -1;
     int targetDevIdx = -1;
     DeviceInfo* targetDev = nullptr;
@@ -885,6 +1751,7 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
         for (int s = 0; s < home.scenes.size(); ++s) {
             SceneInfo &scene = home.scenes[s];
             if (scene.alias != incomingSceneAlias) continue;
+            targetHomeIdx = h;
             targetSceneIdx = s;
             for (int i = 0; i < scene.devices.size(); ++i) {
                 if (scene.devices[i].deviceId == incomingDeviceId) {
@@ -910,6 +1777,7 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
                         qDebug() << "找到了！在 home=" << m_currentUser.homes[h2].alias
                                 << "scene=" << m_currentUser.homes[h2].scenes[s2].alias
                                 << "index=" << i2;
+                        targetHomeIdx = h2;
                         targetDev = &m_currentUser.homes[h2].scenes[s2].devices[i2];
                         targetSceneIdx = s2;
                         targetDevIdx = i2;
@@ -927,20 +1795,77 @@ void MqttManager::onMessageReceived(const QByteArray &message, const QMqttTopicN
 
     qDebug() << "找到设备:" << targetDev->alias << "devIdx:" << targetDevIdx;
 
-    // 更新在线状态
-    targetDev->isOnline = true;
-    targetDev->lastSeen = QDateTime::currentSecsSinceEpoch();
-
-    // 更新状态并发送信号
-    QJsonObject obj = QJsonDocument::fromJson(message).object();
-    for (auto it = obj.begin(); it != obj.end(); ++it) {
-        targetDev->settings[it.key()] = it.value().toVariant();
-        qDebug() << ">>> emit deviceDataChanged(" << targetDevIdx << "," << it.key() << "," << it.value() << ")";
-        emit deviceDataChanged(targetDevIdx, it.key(), it.value().toVariant());
+    int signalIndex = targetDevIdx;
+    if (m_currentUser.currentSceneIndex == -1 && targetHomeIdx == m_currentUser.currentHomeIndex && targetSceneIdx >= 0) {
+        int offset = 0;
+        const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
+        for (int s = 0; s < targetSceneIdx; ++s) offset += home.scenes[s].devices.size();
+        signalIndex = offset + targetDevIdx;
     }
 
-    saveDeviceToDb(*targetDev);
-    qDebug() << "===== 处理完成 =====";
+    QJsonParseError err;
+    QJsonDocument doc = earlyDoc;
+    QJsonObject obj = earlyObj;
+
+    if (channel == "presence") {
+        QString status;
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            status = obj.value("status").toString();
+        }
+        if (status.isEmpty()) status = QString::fromUtf8(message).trimmed();
+        bool online = (status != "offline");
+        targetDev->isOnline = online;
+        targetDev->lastSeen = QDateTime::currentSecsSinceEpoch();
+        emit deviceDataChanged(signalIndex, "presence", status);
+        saveDeviceToDb(*targetDev);
+        return;
+    }
+
+    if (channel == "meta") {
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) return;
+        if (obj.contains("alias")) targetDev->alias = obj.value("alias").toString(targetDev->alias);
+        if (obj.contains("location")) targetDev->location = obj.value("location").toString(targetDev->location);
+        if (obj.contains("type")) targetDev->type = obj.value("type").toString(targetDev->type);
+        if (obj.contains("setting") && obj.value("setting").isObject()) {
+            const QVariantMap cleanSetting = sanitizeDeviceSettingMap(obj.value("setting").toObject().toVariantMap());
+            for (auto it = cleanSetting.begin(); it != cleanSetting.end(); ++it) {
+                targetDev->settings[it.key()] = it.value();
+                emit deviceDataChanged(signalIndex, it.key(), it.value());
+            }
+            targetDev->settings = sanitizeDeviceSettingMap(targetDev->settings);
+        }
+        saveDeviceToDb(*targetDev);
+        emit deviceListChanged();
+        return;
+    }
+
+    if (channel == "status") {
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) return;
+        targetDev->isOnline = true;
+        targetDev->lastSeen = QDateTime::currentSecsSinceEpoch();
+        const QVariantMap cleanStatus = sanitizeDeviceSettingMap(obj.toVariantMap());
+        for (auto it = cleanStatus.begin(); it != cleanStatus.end(); ++it) {
+            targetDev->settings[it.key()] = it.value();
+            qDebug() << ">>> emit deviceDataChanged(" << targetDevIdx << "," << it.key() << "," << it.value() << ")";
+            emit deviceDataChanged(signalIndex, it.key(), it.value());
+        }
+        targetDev->settings = sanitizeDeviceSettingMap(targetDev->settings);
+        saveDeviceToDb(*targetDev);
+        qDebug() << "===== 处理完成 =====";
+        return;
+    }
+
+    if (err.error == QJsonParseError::NoError && doc.isObject()) {
+        targetDev->isOnline = true;
+        targetDev->lastSeen = QDateTime::currentSecsSinceEpoch();
+        const QVariantMap cleanPayload = sanitizeDeviceSettingMap(obj.toVariantMap());
+        for (auto it = cleanPayload.begin(); it != cleanPayload.end(); ++it) {
+            targetDev->settings[it.key()] = it.value();
+            emit deviceDataChanged(signalIndex, it.key(), it.value());
+        }
+        targetDev->settings = sanitizeDeviceSettingMap(targetDev->settings);
+        saveDeviceToDb(*targetDev);
+    }
 }
 
 // --- 控制层：发送指令 ---
@@ -978,11 +1903,20 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
     // 1. 发送 MQTT - 格式: userId/homeAlias/sceneAlias/deviceId/property
     QString topic = QString("%1/%2/%3/%4/%5").arg(m_currentUser.userId, home.alias, targetSceneAlias, dev.deviceId, property);
     qDebug() << "发送控制指令 -> Topic:" << topic << "Value:" << value;
-    m_client->publish(topic, value.toString().toUtf8());
+    m_client->publish(topic, mqttPayloadBytes(value));
 
     // 2. 更新内存中的状态
-    dev.settings[property] = value;
-    emit deviceDataChanged(index, property, value);
+    if (property == "status" && value.canConvert<QVariantMap>()) {
+        const QVariantMap cleanStatus = sanitizeDeviceSettingMap(value.toMap());
+        for (auto it = cleanStatus.begin(); it != cleanStatus.end(); ++it) {
+            dev.settings[it.key()] = it.value();
+            emit deviceDataChanged(index, it.key(), it.value());
+        }
+    } else {
+        dev.settings[property] = value;
+        emit deviceDataChanged(index, property, value);
+    }
+    dev.settings = sanitizeDeviceSettingMap(dev.settings);
 
     // --- 【更新逻辑】：维护活跃计费清单
     if (dev.type == "Plug" && property == "power") {
@@ -1004,13 +1938,14 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
 
     // 3. 重新排列 JSON 顺序 (你的原有逻辑)
     QJsonObject orderedObj;
-    if (dev.settings.contains("power")) {
-        orderedObj.insert("power", QJsonValue::fromVariant(dev.settings.value("power")));
+    const QVariantMap cleanSettings = sanitizeDeviceSettingMap(dev.settings);
+    if (cleanSettings.contains("power")) {
+        orderedObj.insert("power", QJsonValue::fromVariant(cleanSettings.value("power")));
     }
-    if (dev.settings.contains("mode")) {
-        orderedObj.insert("mode", QJsonValue::fromVariant(dev.settings.value("mode")));
+    if (cleanSettings.contains("mode")) {
+        orderedObj.insert("mode", QJsonValue::fromVariant(cleanSettings.value("mode")));
     }
-    QMapIterator<QString, QVariant> it(dev.settings);
+    QMapIterator<QString, QVariant> it(cleanSettings);
     while (it.hasNext()) {
         it.next();
         QString key = it.key();
@@ -1035,14 +1970,15 @@ void MqttManager::sendDeviceControl(int index, QString property, QVariant value)
 }
 
 void MqttManager::saveDeviceToDb(const DeviceInfo &dev) {
+    const QVariantMap cleanSettings = sanitizeDeviceSettingMap(dev.settings);
     QJsonObject orderedObj;
-    if (dev.settings.contains("power")) {
-        orderedObj.insert("power", QJsonValue::fromVariant(dev.settings.value("power")));
+    if (cleanSettings.contains("power")) {
+        orderedObj.insert("power", QJsonValue::fromVariant(cleanSettings.value("power")));
     }
-    if (dev.settings.contains("mode")) {
-        orderedObj.insert("mode", QJsonValue::fromVariant(dev.settings.value("mode")));
+    if (cleanSettings.contains("mode")) {
+        orderedObj.insert("mode", QJsonValue::fromVariant(cleanSettings.value("mode")));
     }
-    QMapIterator<QString, QVariant> it(dev.settings);
+    QMapIterator<QString, QVariant> it(cleanSettings);
     while (it.hasNext()) {
         it.next();
         QString key = it.key();
@@ -1210,7 +2146,7 @@ int MqttManager::getDeviceLocked(int index) {
     return dev.settings.value("locked", 1).toInt();
 }
 
-double MqttManager::getTodayTotalEnergy() {
+double MqttManager::getTodayTotalEnergy() const {
     return m_todayTotalEnergy;
 }
 
@@ -1359,19 +2295,26 @@ QStringList MqttManager::sceneNames() const {
     return names;
 }
 
+QStringList MqttManager::sceneNamesForHome(int homeIndex) const {
+    QStringList names;
+    if (m_currentUser.homes.isEmpty()) return names;
+    if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return names;
+    const auto &home = m_currentUser.homes[homeIndex];
+    for (const auto &scene : home.scenes) {
+        names << scene.sceneName;
+    }
+    return names;
+}
+
 void MqttManager::processGlobalEnergy() {
     if (m_currentUser.homes.isEmpty()) return;
 
-    // 定义固定功率
-    const double lightPower = 50.0;
-    const double curtainPower = 50.0;
-    const double acDefaultPower = 800.0;
+    rolloverEnergyIfNeeded();
 
     // --- 按大场景和小场景累加用电量 ---
     m_todayTotalEnergy = 0.0;
     for (int h = 0; h < m_currentUser.homes.size(); ++h) {
         HomeInfo &home = m_currentUser.homes[h];
-        double homeEnergyThisSecond = 0.0;
 
         for (int s = 0; s < home.scenes.size(); ++s) {
             SceneInfo &scene = home.scenes[s];
@@ -1382,30 +2325,33 @@ void MqttManager::processGlobalEnergy() {
                 int power = dev.settings.value("power", 0).toInt();
                 if (power != 1) continue;
 
-                double devicePower = 0.0;
-                QString devType = dev.type;
+                double devicePowerW = 0.0;
+                const QString devType = dev.type;
+                const double ratedPowerW = dev.settings.value("ratedPowerW", 0.0).toDouble();
 
-                if (devType == "Plug" || devType == "AC") {
-                    devicePower = dev.settings.value("currentPower", 0.0).toDouble();
-                    if (devType == "AC" && devicePower <= 0) {
-                        devicePower = acDefaultPower;
-                    }
+                if (devType == "Plug") {
+                    devicePowerW = dev.settings.value("currentPower", 0.0).toDouble();
+                } else if (devType == "AC") {
+                    devicePowerW = dev.settings.value("currentPower", 0.0).toDouble();
+                    if (devicePowerW <= 0) devicePowerW = (ratedPowerW > 0 ? ratedPowerW : 800.0);
                 } else if (devType == "Light") {
-                    devicePower = lightPower;
-                } else if (devType == "Curtain") {
-                    devicePower = curtainPower;
+                    const double b = dev.settings.value("brightness", 100).toDouble();
+                    devicePowerW = (ratedPowerW > 0 ? ratedPowerW : 50.0) * qBound(0.0, b, 100.0) / 100.0;
+                } else {
+                    devicePowerW = ratedPowerW;
                 }
 
-                if (devicePower > 0) {
-                    sceneEnergyThisSecond += devicePower / 3600000.0;
+                if (devicePowerW > 0) {
+                    sceneEnergyThisSecond += devicePowerW / 3600000.0;
                 }
             }
 
             scene.todayEnergy += sceneEnergyThisSecond;
-            homeEnergyThisSecond += scene.todayEnergy;
         }
 
-        home.todayEnergy += homeEnergyThisSecond;
+        double homeSum = 0.0;
+        for (const auto &scene : home.scenes) homeSum += scene.todayEnergy;
+        home.todayEnergy = homeSum;
         m_todayTotalEnergy += home.todayEnergy;
     }
 
@@ -1415,6 +2361,8 @@ void MqttManager::processGlobalEnergy() {
     if (saveCounter >= 60) {
         saveCounter = 0;
         saveScenesEnergyToDb();
+        saveHomesEnergyToDb();
+        persistDailyTotals(QDate::currentDate().toString("yyyy-MM-dd"));
     }
 
     emit todayEnergyChanged();
@@ -1435,17 +2383,24 @@ void MqttManager::processGlobalEnergy() {
             for (int i = 0; i < devs.size(); ++i) {
                 int power = devs[i].settings.value("power", 0).toInt();
                 if (power == 1) {
-                    double p = 0;
-                    if (devs[i].type == "Plug" || devs[i].type == "AC") {
-                        p = devs[i].settings.value("currentPower", 0.0).toDouble();
-                        if (devs[i].type == "AC" && p <= 0) p = acDefaultPower;
-                    } else if (devs[i].type == "Light") {
-                        p = lightPower;
-                    } else if (devs[i].type == "Curtain") {
-                        p = curtainPower;
+                    double pW = 0.0;
+                    const QString type = devs[i].type;
+                    const double ratedPowerW = devs[i].settings.value("ratedPowerW", 0.0).toDouble();
+
+                    if (type == "Plug") {
+                        pW = devs[i].settings.value("currentPower", 0.0).toDouble();
+                    } else if (type == "AC") {
+                        pW = devs[i].settings.value("currentPower", 0.0).toDouble();
+                        if (pW <= 0) pW = (ratedPowerW > 0 ? ratedPowerW : 800.0);
+                    } else if (type == "Light") {
+                        const double b = devs[i].settings.value("brightness", 100).toDouble();
+                        pW = (ratedPowerW > 0 ? ratedPowerW : 50.0) * qBound(0.0, b, 100.0) / 100.0;
+                    } else {
+                        pW = ratedPowerW;
                     }
-                    if (p > 0) {
-                        qDebug() << "  -" << devs[i].alias << "(" << devs[i].type << "):" << p << "W";
+
+                    if (pW > 0) {
+                        qDebug() << "  -" << devs[i].alias << "(" << devs[i].type << "):" << pW << "W";
                     }
                 }
             }
@@ -1501,6 +2456,213 @@ void MqttManager::processGlobalEnergy() {
             saveAllDevicesToDb();
         }
     }
+}
+
+void MqttManager::ensureEnergyDailyTable() {
+    if (!m_db.isOpen()) return;
+    QSqlQuery q(m_db);
+    q.exec("CREATE TABLE IF NOT EXISTS energy_daily ("
+           "userId TEXT NOT NULL, "
+           "scope TEXT NOT NULL, "
+           "homeId TEXT NOT NULL, "
+           "sceneId TEXT NOT NULL, "
+           "date TEXT NOT NULL, "
+           "energy REAL NOT NULL, "
+           "PRIMARY KEY(userId, scope, homeId, sceneId, date))");
+    q.exec("UPDATE energy_daily SET homeId = '' WHERE homeId IS NULL");
+    q.exec("UPDATE energy_daily SET sceneId = '' WHERE sceneId IS NULL");
+}
+
+void MqttManager::pruneEnergyDaily(const QDate &today) {
+    if (!m_db.isOpen()) return;
+    const QString cutoff = today.addDays(-29).toString("yyyy-MM-dd");
+    QSqlQuery q(m_db);
+    q.prepare("DELETE FROM energy_daily WHERE date < ?");
+    q.bindValue(0, cutoff);
+    q.exec();
+}
+
+void MqttManager::persistDailyTotals(const QString &date) {
+    if (!m_db.isOpen()) return;
+    if (m_currentUser.userId.isEmpty()) return;
+
+    QSqlQuery q(m_db);
+    q.exec("PRAGMA busy_timeout = 500;");
+    m_db.transaction();
+
+    q.prepare("INSERT OR REPLACE INTO energy_daily (userId, scope, homeId, sceneId, date, energy) VALUES (?, ?, ?, ?, ?, ?)");
+
+    for (const auto &home : m_currentUser.homes) {
+        q.bindValue(0, m_currentUser.userId);
+        q.bindValue(1, "home");
+        q.bindValue(2, home.homeId);
+        q.bindValue(3, "");
+        q.bindValue(4, date);
+        q.bindValue(5, home.todayEnergy);
+        q.exec();
+
+        for (const auto &scene : home.scenes) {
+            q.bindValue(0, m_currentUser.userId);
+            q.bindValue(1, "scene");
+            q.bindValue(2, home.homeId);
+            q.bindValue(3, scene.sceneId);
+            q.bindValue(4, date);
+            q.bindValue(5, scene.todayEnergy);
+            q.exec();
+        }
+    }
+
+    m_db.commit();
+}
+
+void MqttManager::rolloverEnergyIfNeeded() {
+    const QDate today = QDate::currentDate();
+    if (m_lastDate.isValid() && m_lastDate == today) return;
+
+    if (m_lastDate.isValid()) {
+        const QString lastDateStr = m_lastDate.toString("yyyy-MM-dd");
+        persistDailyTotals(lastDateStr);
+    }
+
+    for (auto &home : m_currentUser.homes) {
+        home.todayEnergy = 0.0;
+        home.recordDate = today.toString("yyyy-MM-dd");
+        for (auto &scene : home.scenes) {
+            scene.todayEnergy = 0.0;
+            scene.recordDate = today.toString("yyyy-MM-dd");
+        }
+    }
+
+    m_lastDate = today;
+    pruneEnergyDaily(today);
+}
+
+void MqttManager::saveHomesEnergyToDb() {
+    if (!m_db.isOpen()) return;
+    QSqlQuery q(m_db);
+    q.exec("PRAGMA busy_timeout = 500;");
+    m_db.transaction();
+    q.prepare("UPDATE homes SET todayEnergy = :energy, recordDate = :date WHERE homeId = :hid");
+    const QString today = QDate::currentDate().toString("yyyy-MM-dd");
+    for (const auto &home : m_currentUser.homes) {
+        q.bindValue(":energy", home.todayEnergy);
+        q.bindValue(":date", today);
+        q.bindValue(":hid", home.homeId);
+        q.exec();
+    }
+    m_db.commit();
+}
+
+void MqttManager::seedEnergyDailyIfEmpty() {
+    if (!m_db.isOpen() && !m_db.open()) return;
+    if (m_currentUser.userId.isEmpty()) return;
+
+    QSqlQuery chk(m_db);
+    chk.prepare("SELECT COUNT(*) FROM energy_daily WHERE userId = ?");
+    chk.bindValue(0, m_currentUser.userId);
+    if (!chk.exec() || !chk.next()) return;
+    if (chk.value(0).toInt() > 0) return;
+
+    const QDate today = QDate::currentDate();
+    m_db.transaction();
+    QSqlQuery q(m_db);
+    q.prepare("INSERT OR REPLACE INTO energy_daily (userId, scope, homeId, sceneId, date, energy) VALUES (?, ?, ?, ?, ?, ?)");
+
+    for (int dayOffset = 29; dayOffset >= 0; --dayOffset) {
+        const QString date = today.addDays(-dayOffset).toString("yyyy-MM-dd");
+        for (const auto &home : m_currentUser.homes) {
+            double homeEnergy = 0.0;
+            for (const auto &scene : home.scenes) {
+                const int devCount = scene.devices.size();
+                const double base = qMax(0.08, devCount * 0.03);
+                const double noise = QRandomGenerator::global()->generateDouble() * 0.18;
+                const double mult = 0.7 + QRandomGenerator::global()->generateDouble() * 0.8;
+                const double e = (base + noise) * mult;
+                homeEnergy += e;
+
+                q.bindValue(0, m_currentUser.userId);
+                q.bindValue(1, "scene");
+                q.bindValue(2, home.homeId);
+                q.bindValue(3, scene.sceneId);
+                q.bindValue(4, date);
+                q.bindValue(5, e);
+                q.exec();
+            }
+
+            q.bindValue(0, m_currentUser.userId);
+            q.bindValue(1, "home");
+            q.bindValue(2, home.homeId);
+            q.bindValue(3, "");
+            q.bindValue(4, date);
+            q.bindValue(5, homeEnergy);
+            q.exec();
+        }
+    }
+    m_db.commit();
+}
+
+QVariantList MqttManager::getEnergyHistory(int days, int scope, int homeIndex, int sceneIndex) {
+    QVariantList result;
+    if (days <= 0) return result;
+    if (!m_db.isOpen() && !m_db.open()) return result;
+    if (m_currentUser.userId.isEmpty()) return result;
+
+    const QDate today = QDate::currentDate();
+    const QString start = today.addDays(-(days - 1)).toString("yyyy-MM-dd");
+    const QString end = today.toString("yyyy-MM-dd");
+
+    QString scopeStr = "home";
+    QString homeId;
+    QString sceneId;
+
+    if (scope == 2) scopeStr = "scene";
+    if (scope == 1 || scope == 2) {
+        if (homeIndex < 0 || homeIndex >= m_currentUser.homes.size()) return result;
+        homeId = m_currentUser.homes[homeIndex].homeId;
+    }
+    if (scope == 2) {
+        if (sceneIndex < 0 || sceneIndex >= m_currentUser.homes[homeIndex].scenes.size()) return result;
+        sceneId = m_currentUser.homes[homeIndex].scenes[sceneIndex].sceneId;
+    }
+
+    QSqlQuery q(m_db);
+    if (scope == 0) {
+        q.prepare("SELECT date, SUM(energy) AS e FROM energy_daily WHERE userId = ? AND scope = 'home' AND sceneId = '' AND date BETWEEN ? AND ? GROUP BY date ORDER BY date ASC");
+        q.bindValue(0, m_currentUser.userId);
+        q.bindValue(1, start);
+        q.bindValue(2, end);
+    } else if (scope == 1) {
+        q.prepare("SELECT date, energy AS e FROM energy_daily WHERE userId = ? AND scope = 'home' AND homeId = ? AND sceneId = '' AND date BETWEEN ? AND ? ORDER BY date ASC");
+        q.bindValue(0, m_currentUser.userId);
+        q.bindValue(1, homeId);
+        q.bindValue(2, start);
+        q.bindValue(3, end);
+    } else {
+        q.prepare("SELECT date, energy AS e FROM energy_daily WHERE userId = ? AND scope = 'scene' AND sceneId = ? AND date BETWEEN ? AND ? ORDER BY date ASC");
+        q.bindValue(0, m_currentUser.userId);
+        q.bindValue(1, sceneId);
+        q.bindValue(2, start);
+        q.bindValue(3, end);
+    }
+
+    if (!q.exec()) return result;
+    while (q.next()) {
+        QVariantMap row;
+        row["date"] = q.value(0).toString();
+        row["energy"] = q.value(1).toDouble();
+        result.append(row);
+    }
+    return result;
+}
+
+double MqttManager::getEnergyHistorySum(int days, int scope, int homeIndex, int sceneIndex) {
+    double sum = 0.0;
+    const auto list = getEnergyHistory(days, scope, homeIndex, sceneIndex);
+    for (const auto &v : list) {
+        const auto m = v.toMap();
+        sum += m.value("energy").toDouble();
+    }
+    return sum;
 }
 
 void MqttManager::saveAllDevicesToDb() {
@@ -1599,22 +2761,18 @@ int MqttManager::getIndexByAlias(const QString &alias) {
 // --- 设备增删改查 ---
 
 QStringList MqttManager::getAllDeviceTypes() const {
-    return QStringList() << "AC" << "Light" << "Curtain" << "Plug" << "SensorTempHumi" << "TV" << "Lock";
+    return QStringList() << "AC" << "Light" << "Curtain" << "Plug" << "TV" << "Lock"
+                         << "Fan" << "Heater" << "Speaker" << "Camera";
 }
 
 QStringList MqttManager::getAllDeviceTypeNames() const {
-    return QStringList() << "空调" << "灯" << "窗帘" << "插座" << "温湿度传感器" << "电视" << "门锁";
+    return QStringList() << "空调" << "灯" << "窗帘" << "插座" << "电视" << "门锁"
+                         << "风扇" << "热水器" << "音箱" << "摄像头";
 }
 
 QString MqttManager::getDeviceIdByIndex(int index) {
-    if (m_currentUser.homes.isEmpty()) return "";
-    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
-    const auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
-    if (home.scenes.isEmpty()) return "";
-    if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return "";
-    const auto &scene = home.scenes[m_currentUser.currentSceneIndex];
-    if (index < 0 || index >= scene.devices.size()) return "";
-    return scene.devices[index].deviceId;
+    DEV_CHECK(index, "")
+    return dev.deviceId;
 }
 
 QString MqttManager::getHomeIdByIndex(int index) const {
@@ -1669,39 +2827,81 @@ QString MqttManager::getCurrentSceneId() const {
     if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return "";
     auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
     if (home.scenes.isEmpty()) return "";
-    if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return "";
-    return home.scenes[m_currentUser.currentSceneIndex].sceneId;
+    int idx = m_currentUser.currentSceneIndex;
+    if (idx < 0) idx = 0; // 默认第一个场景
+    if (idx >= home.scenes.size()) return "";
+    return home.scenes[idx].sceneId;
 }
 
 void MqttManager::addDevice(QString alias, QString type, QString location, QString deviceId) {
-    if (m_currentUser.homes.isEmpty()) return;
-    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return;
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (sIdx < 0) sIdx = 0;
+    addDeviceToScene(sIdx, alias, type, location, deviceId);
+}
+
+QString MqttManager::addDeviceToScene(int sceneIndex, QString alias, QString type, QString location, QString deviceId) {
+    if (m_currentUser.homes.isEmpty()) return QString();
+    if (m_currentUser.currentHomeIndex < 0 || m_currentUser.currentHomeIndex >= m_currentUser.homes.size()) return QString();
+
+    if (m_client->state() != QMqttClient::Connected) return QString();
 
     auto &home = m_currentUser.homes[m_currentUser.currentHomeIndex];
-    if (home.scenes.isEmpty()) return;
-    if (m_currentUser.currentSceneIndex < 0 || m_currentUser.currentSceneIndex >= home.scenes.size()) return;
+    if (home.scenes.isEmpty()) return QString();
+    if (sceneIndex < 0 || sceneIndex >= home.scenes.size()) return QString();
 
-    int sIdx = m_currentUser.currentSceneIndex;
     QString homeId = home.homeId;
-    QString sceneId = home.scenes[sIdx].sceneId;
+    QString sceneId = home.scenes[sceneIndex].sceneId;
 
-    if (deviceId.isEmpty()) {
-        int rand = QRandomGenerator::global()->bounded(1000, 10000);
-        QString typeLower = type.toLower();
-        QString locationAlias = home.scenes[sIdx].alias;
-        deviceId = QString("%1_%2_%3").arg(sceneId, typeLower).arg(rand);
+    QString pairingCode = deviceId.trimmed();
+    if (pairingCode.isEmpty()) return QString();
+
+    auto deviceTypeSlug = [](const QString &rawType) -> QString {
+        if (rawType == "SensorTempHumi") return "sensor";
+        return rawType.toLower();
+    };
+
+    const QString idPrefix = QString("%1_%2").arg(sceneId, deviceTypeSlug(type));
+    int nextIndex = 1;
+    while (true) {
+        const QString candidate = QString("%1%2").arg(idPrefix).arg(nextIndex, 2, 10, QLatin1Char('0'));
+        bool existsInPending = m_pendingPairingDeviceIds.contains(candidate) || m_pendingDevices.contains(candidate);
+
+        bool existsInDb = false;
+        QSqlQuery existsQ(m_db);
+        existsQ.prepare("SELECT COUNT(1) FROM devices WHERE deviceId = ?");
+        existsQ.bindValue(0, candidate);
+        if (existsQ.exec() && existsQ.next()) {
+            existsInDb = existsQ.value(0).toInt() > 0;
+        }
+
+        if (!existsInPending && !existsInDb) {
+            deviceId = candidate;
+            break;
+        }
+        ++nextIndex;
     }
 
-    // 构建默认 setting
-    QJsonObject setting;
+    QVariantMap setting;
     setting["power"] = 0;
+    if (type == "Light") setting["ratedPowerW"] = 50.0;
+    else if (type == "Curtain") setting["ratedPowerW"] = 50.0;
+    else if (type == "TV") setting["ratedPowerW"] = 120.0;
+    else if (type == "Speaker") setting["ratedPowerW"] = 30.0;
+    else if (type == "Camera") setting["ratedPowerW"] = 10.0;
+    else if (type == "Fan") setting["ratedPowerW"] = 60.0;
+    else if (type == "Heater") setting["ratedPowerW"] = 1200.0;
+    else if (type == "Lock") setting["ratedPowerW"] = 5.0;
+    else if (type == "SensorTempHumi") setting["ratedPowerW"] = 1.0;
+    else if (type == "AC") setting["ratedPowerW"] = 800.0;
+    else if (type == "Plug") setting["ratedPowerW"] = 0.0;
 
     if (type == "AC") {
         setting["temp"] = 26;
         setting["mode"] = 0;
         setting["fan"] = 0;
     } else if (type == "Light") {
-        setting["brightness"] = 0;
+        setting["brightness"] = 80;
+        setting["mode"] = 1;
     } else if (type == "Curtain") {
         setting["position"] = 0;
     } else if (type == "Plug") {
@@ -1717,68 +2917,112 @@ void MqttManager::addDevice(QString alias, QString type, QString location, QStri
         setting["volume"] = 20;
     } else if (type == "Lock") {
         setting["locked"] = 1;
+    } else if (type == "Fan") {
+        setting["fan"] = 1;
+        setting["swing"] = 0;
+    } else if (type == "Heater") {
+        setting["temp"] = 45;
+    } else if (type == "Speaker") {
+        setting["volume"] = 30;
+    } else if (type == "Camera") {
+        setting["mode"] = 0;
     }
 
-    QJsonDocument doc(setting);
-    QString settingJson = doc.toJson(QJsonDocument::Compact);
+    PendingDevice pd;
+    pd.homeIndex = m_currentUser.currentHomeIndex;
+    pd.sceneIndex = sceneIndex;
+    pd.homeId = homeId;
+    pd.homeAlias = home.alias;
+    pd.sceneId = sceneId;
+    pd.sceneAlias = home.scenes[sceneIndex].alias;
+    pd.sceneName = home.scenes[sceneIndex].sceneName;
+    pd.alias = alias;
+    pd.type = type;
+    pd.location = location;
+    pd.setting = setting;
 
-    QSqlQuery query(m_db);
-    query.prepare("INSERT INTO devices (deviceId, sceneId, homeId, alias, type, location, setting) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    query.bindValue(0, deviceId);
-    query.bindValue(1, sceneId);
-    query.bindValue(2, homeId);
-    query.bindValue(3, alias);
-    query.bindValue(4, type);
-    query.bindValue(5, location);
-    query.bindValue(6, settingJson);
+    m_pendingDevices.insert(deviceId, pd);
+    m_pendingPairingDeviceIds.insert(deviceId);
 
-    if (query.exec()) {
-        DeviceInfo newDev;
-        newDev.deviceId = deviceId;
-        newDev.alias = alias;
-        newDev.type = type;
-        newDev.location = location;
-        newDev.homeId = homeId;
-        newDev.sceneId = sceneId;
-        newDev.settings = setting.toVariantMap();
-
-        home.scenes[sIdx].devices.append(newDev);
-
-        // 发布 MQTT 通知设备上线 - 格式: userId/homeAlias/sceneAlias/deviceId/init
-        QString topic = QString("%1/%2/%3/init").arg(m_currentUser.userId, home.alias, home.scenes[sIdx].alias);
-        m_client->publish(topic, "{\"status\":\"online\"}");
-
-        int newIndex = home.scenes[sIdx].devices.size() - 1;
-        emit deviceAdded(newIndex);
-        emit deviceListChanged();
-        qDebug() << "设备添加成功:" << alias << "类型:" << type << "ID:" << deviceId;
+    const QString pairingResponseTopic = QString("%1/%2/%3/%4/#").arg(m_currentUser.userId, pd.homeAlias, pd.sceneAlias, deviceId);
+    if (auto *pairingSub = m_client->subscribe(pairingResponseTopic, 1)) {
+        qDebug() << "为待配网设备追加订阅:" << pairingResponseTopic;
+        Q_UNUSED(pairingSub);
     } else {
-        qDebug() << "设备添加失败:" << query.lastError().text();
+        qDebug() << "待配网设备追加订阅失败，继续使用当前订阅:" << pairingResponseTopic
+                 << "currentSub:" << m_currentSubscription;
     }
+
+    QString metaTopic = QString("%1/%2/%3/%4/meta").arg(m_currentUser.userId, pd.homeAlias, pd.sceneAlias, deviceId);
+    QJsonObject meta;
+    meta["alias"] = alias;
+    meta["type"] = type;
+    meta["location"] = location;
+    meta["pairingCode"] = pairingCode;
+    meta["setting"] = QJsonObject::fromVariantMap(setting);
+    const qint32 mid = m_client->publish(metaTopic, QJsonDocument(meta).toJson(QJsonDocument::Compact), 1, false);
+    qDebug() << "发送配网请求 -> Topic:" << metaTopic << "mid:" << mid << "currentSub:" << m_currentSubscription;
+    if (mid == -1) {
+        m_pendingPairingDeviceIds.remove(deviceId);
+        m_pendingDevices.remove(deviceId);
+        return QString();
+    }
+
+    emit devicePairingStarted(deviceId, alias, type, pd.sceneName);
+    QTimer::singleShot(4000, this, [this, deviceId]() {
+        if (!m_pendingPairingDeviceIds.contains(deviceId)) return;
+        m_pendingPairingDeviceIds.remove(deviceId);
+        m_pendingDevices.remove(deviceId);
+        emit devicePairingFinished(deviceId, false, "设备未响应，未完成添加");
+    });
+
+    qDebug() << "设备已登记，等待设备响应:" << alias << "类型:" << type << "ID:" << deviceId;
+    return deviceId;
 }
 
 void MqttManager::deleteDevice(int index) {
     if (m_currentUser.homes.isEmpty()) return;
     int hIdx = m_currentUser.currentHomeIndex;
-    int sIdx = m_currentUser.currentSceneIndex;
     if (hIdx < 0 || hIdx >= m_currentUser.homes.size()) return;
     auto &home = m_currentUser.homes[hIdx];
-    if (home.scenes.isEmpty() || sIdx < 0 || sIdx >= home.scenes.size()) return;
-    if (index < 0 || index >= home.scenes[sIdx].devices.size()) return;
+    if (home.scenes.isEmpty()) return;
 
-    DeviceInfo &dev = home.scenes[sIdx].devices[index];
+    int sIdx = m_currentUser.currentSceneIndex;
+    int targetSceneIdx = -1;
+    int localIdx = -1;
+
+    if (sIdx == -1) {
+        int globalIdx = index;
+        for (int s = 0; s < home.scenes.size(); s++) {
+            if (globalIdx < home.scenes[s].devices.size()) {
+                targetSceneIdx = s;
+                localIdx = globalIdx;
+                break;
+            }
+            globalIdx -= home.scenes[s].devices.size();
+        }
+    } else {
+        targetSceneIdx = sIdx;
+        localIdx = index;
+    }
+
+    if (targetSceneIdx < 0 || targetSceneIdx >= home.scenes.size()) return;
+    if (localIdx < 0 || localIdx >= home.scenes[targetSceneIdx].devices.size()) return;
+
+    DeviceInfo &dev = home.scenes[targetSceneIdx].devices[localIdx];
     QString deviceId = dev.deviceId;
 
-    // 发布 MQTT 通知设备离线 - 格式: userId/homeAlias/sceneAlias/deviceId/offline
-    QString topic = QString("%1/%2/%3/offline").arg(m_currentUser.userId, home.alias, home.scenes[sIdx].alias);
-    m_client->publish(topic, "{\"status\":\"offline\"}");
+    {
+        QString presenceTopic = QString("%1/%2/%3/%4/presence").arg(m_currentUser.userId, home.alias, home.scenes[targetSceneIdx].alias, deviceId);
+        m_client->publish(presenceTopic, "{\"status\":\"offline\"}");
+    }
 
     QSqlQuery query(m_db);
     query.prepare("DELETE FROM devices WHERE deviceId = ?");
     query.bindValue(0, deviceId);
 
     if (query.exec()) {
-        home.scenes[sIdx].devices.removeAt(index);
+        home.scenes[targetSceneIdx].devices.removeAt(localIdx);
         updateActiveList();
         emit deviceDeleted();
         emit deviceListChanged();
@@ -1791,17 +3035,39 @@ void MqttManager::deleteDevice(int index) {
 void MqttManager::updateDevice(int index, QString newAlias, QString newLocation) {
     if (m_currentUser.homes.isEmpty()) return;
     int hIdx = m_currentUser.currentHomeIndex;
-    int sIdx = m_currentUser.currentSceneIndex;
     if (hIdx < 0 || hIdx >= m_currentUser.homes.size()) return;
     auto &home = m_currentUser.homes[hIdx];
-    if (home.scenes.isEmpty() || sIdx < 0 || sIdx >= home.scenes.size()) return;
-    if (index < 0 || index >= home.scenes[sIdx].devices.size()) return;
+    if (home.scenes.isEmpty()) return;
 
-    DeviceInfo &dev = home.scenes[sIdx].devices[index];
-    QString deviceId = dev.deviceId;
+    // 查找设备
+    DeviceInfo *devPtr = nullptr;
+    int targetSceneIdx = -1;
 
-    dev.alias = newAlias;
-    dev.location = newLocation;
+    int sIdx = m_currentUser.currentSceneIndex;
+    if (sIdx == -1) {
+        // "全部"模式：遍历所有场景找设备
+        int globalIdx = index;
+        for (int s = 0; s < home.scenes.size(); s++) {
+            if (globalIdx < home.scenes[s].devices.size()) {
+                devPtr = &home.scenes[s].devices[globalIdx];
+                targetSceneIdx = s;
+                break;
+            }
+            globalIdx -= home.scenes[s].devices.size();
+        }
+    } else {
+        // 单场景模式
+        if (sIdx >= 0 && sIdx < home.scenes.size() && index >= 0 && index < home.scenes[sIdx].devices.size()) {
+            devPtr = &home.scenes[sIdx].devices[index];
+            targetSceneIdx = sIdx;
+        }
+    }
+
+    if (!devPtr) return;
+
+    QString deviceId = devPtr->deviceId;
+    devPtr->alias = newAlias;
+    devPtr->location = newLocation;
 
     QSqlQuery query(m_db);
     query.prepare("UPDATE devices SET alias = ?, location = ? WHERE deviceId = ?");
@@ -1810,19 +3076,190 @@ void MqttManager::updateDevice(int index, QString newAlias, QString newLocation)
     query.bindValue(2, deviceId);
 
     if (query.exec()) {
-        // 发布 MQTT 通知设备信息更新 - 格式: userId/homeAlias/sceneAlias/deviceId/update
-        QString topic = QString("%1/%2/%3/update").arg(m_currentUser.userId, home.alias, home.scenes[sIdx].alias, deviceId);
+        QString topic = QString("%1/%2/%3/%4/meta").arg(m_currentUser.userId, home.alias, home.scenes[targetSceneIdx].alias, deviceId);
         QJsonObject obj;
         obj["alias"] = newAlias;
         obj["location"] = newLocation;
         m_client->publish(topic, QJsonDocument(obj).toJson(QJsonDocument::Compact));
 
         emit deviceUpdated();
+        emit deviceDataChanged(index, "alias", newAlias);
+        emit deviceDataChanged(index, "location", newLocation);
         emit deviceListChanged();
         qDebug() << "设备更新成功:" << deviceId << "新名称:" << newAlias << "新位置:" << newLocation;
     } else {
         qDebug() << "设备更新失败:" << query.lastError().text();
     }
+}
+
+int MqttManager::getDeviceSceneIndexInCurrentHome(QString deviceId) const {
+    if (m_currentUser.homes.isEmpty()) return -1;
+    int hIdx = m_currentUser.currentHomeIndex;
+    if (hIdx < 0 || hIdx >= m_currentUser.homes.size()) return -1;
+    const auto &home = m_currentUser.homes[hIdx];
+    for (int s = 0; s < home.scenes.size(); s++) {
+        const auto &scene = home.scenes[s];
+        for (const auto &dev : scene.devices) {
+            if (dev.deviceId == deviceId) return s;
+        }
+    }
+    return -1;
+}
+
+void MqttManager::moveDevice(QString deviceId, int targetHomeIndex, int targetSceneIndex, QString newAlias) {
+    if (m_currentUser.homes.isEmpty()) return;
+    if (targetHomeIndex < 0 || targetHomeIndex >= m_currentUser.homes.size()) return;
+    auto &targetHome = m_currentUser.homes[targetHomeIndex];
+    if (targetHome.scenes.isEmpty()) return;
+    if (targetSceneIndex < 0 || targetSceneIndex >= targetHome.scenes.size()) return;
+
+    int fromHomeIdx = -1;
+    int fromSceneIdx = -1;
+    int fromDevIdx = -1;
+
+    for (int h = 0; h < m_currentUser.homes.size(); h++) {
+        auto &home = m_currentUser.homes[h];
+        for (int s = 0; s < home.scenes.size(); s++) {
+            auto &scene = home.scenes[s];
+            for (int i = 0; i < scene.devices.size(); i++) {
+                if (scene.devices[i].deviceId == deviceId) {
+                    fromHomeIdx = h;
+                    fromSceneIdx = s;
+                    fromDevIdx = i;
+                    break;
+                }
+            }
+            if (fromDevIdx != -1) break;
+        }
+        if (fromDevIdx != -1) break;
+    }
+
+    if (fromDevIdx == -1) return;
+
+    auto &fromHome = m_currentUser.homes[fromHomeIdx];
+    auto &fromScene = fromHome.scenes[fromSceneIdx];
+    DeviceInfo dev = fromScene.devices[fromDevIdx];
+
+    if (!newAlias.trimmed().isEmpty()) dev.alias = newAlias.trimmed();
+
+    QString oldDeviceId = dev.deviceId;
+    QString oldSceneId = dev.sceneId;
+
+    dev.homeId = targetHome.homeId;
+    dev.sceneId = targetHome.scenes[targetSceneIndex].sceneId;
+    dev.location = targetHome.scenes[targetSceneIndex].alias;
+
+    auto isDeviceIdUsed = [&](const QString &id) -> bool {
+        for (const auto &h : m_currentUser.homes) {
+            for (const auto &s : h.scenes) {
+                for (const auto &d : s.devices) {
+                    if (d.deviceId == id && d.deviceId != oldDeviceId) return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    if (dev.sceneId != oldSceneId) {
+        QString tail;
+        if (oldDeviceId.startsWith(oldSceneId)) {
+            tail = oldDeviceId.mid(oldSceneId.length());  // e.g. "_light01"
+        }
+        if (tail.trimmed().isEmpty() || !tail.startsWith("_")) {
+            QString typeLower = dev.type.toLower();
+            tail = "_" + typeLower + "01";
+        }
+
+        QString candidate = dev.sceneId + tail;
+        if (isDeviceIdUsed(candidate)) {
+            int pos = tail.length();
+            while (pos > 0 && tail.at(pos - 1).isDigit()) pos--;
+            QString base = tail.left(pos);
+            QString digits = tail.mid(pos);
+            int width = digits.isEmpty() ? 2 : digits.length();
+            int start = digits.isEmpty() ? 1 : digits.toInt();
+
+            bool found = false;
+            for (int n = start; n < 10000; n++) {
+                QString d = QString("%1").arg(n, width, 10, QChar('0'));
+                QString tryId = dev.sceneId + base + d;
+                if (!isDeviceIdUsed(tryId)) {
+                    candidate = tryId;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                QString typeLower = dev.type.toLower();
+                for (int n = 1; n < 10000; n++) {
+                    QString d = QString("%1").arg(n, 2, 10, QChar('0'));
+                    QString tryId = QString("%1_%2%3").arg(dev.sceneId, typeLower, d);
+                    if (!isDeviceIdUsed(tryId)) {
+                        candidate = tryId;
+                        break;
+                    }
+                }
+            }
+        }
+
+        dev.deviceId = candidate;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE devices SET userId = ?, deviceId = ?, sceneId = ?, homeId = ?, alias = ?, location = ? WHERE deviceId = ?");
+    query.bindValue(0, m_currentUser.userId);
+    query.bindValue(1, dev.deviceId);
+    query.bindValue(2, dev.sceneId);
+    query.bindValue(3, dev.homeId);
+    query.bindValue(4, dev.alias);
+    query.bindValue(5, dev.location);
+    query.bindValue(6, oldDeviceId);
+
+    if (!query.exec()) {
+        qDebug() << "设备移动失败:" << query.lastError().text();
+        return;
+    }
+
+    if (fromHomeIdx == targetHomeIndex && fromSceneIdx == targetSceneIndex) {
+        fromScene.devices[fromDevIdx] = dev;
+    } else {
+        fromScene.devices.removeAt(fromDevIdx);
+        targetHome.scenes[targetSceneIndex].devices.append(dev);
+    }
+
+    updateActiveList();
+    auto findActiveIndexByDeviceId = [&](const QString &id) -> int {
+        int hIdx = m_currentUser.currentHomeIndex;
+        int sIdx = m_currentUser.currentSceneIndex;
+        if (m_currentUser.homes.isEmpty() || hIdx < 0 || hIdx >= m_currentUser.homes.size()) return -1;
+        const auto &home = m_currentUser.homes[hIdx];
+        if (home.scenes.isEmpty()) return -1;
+        if (sIdx == -1) {
+            int offset = 0;
+            for (const auto &s : home.scenes) {
+                for (int i = 0; i < s.devices.size(); i++) {
+                    if (s.devices[i].deviceId == id) return offset + i;
+                }
+                offset += s.devices.size();
+            }
+            return -1;
+        }
+        if (sIdx < 0 || sIdx >= home.scenes.size()) return -1;
+        const auto &scene = home.scenes[sIdx];
+        for (int i = 0; i < scene.devices.size(); i++) {
+            if (scene.devices[i].deviceId == id) return i;
+        }
+        return -1;
+    };
+
+    int activeIdx = findActiveIndexByDeviceId(dev.deviceId);
+    emit deviceUpdated();
+    if (activeIdx >= 0) {
+        emit deviceDataChanged(activeIdx, "alias", dev.alias);
+        emit deviceDataChanged(activeIdx, "location", dev.location);
+    }
+    emit deviceListChanged();
+    qDebug() << "设备移动成功:" << oldDeviceId << "->" << dev.deviceId << "homeIdx:" << targetHomeIndex << "sceneIdx:" << targetSceneIndex;
 }
 
 void MqttManager::loadSettings() {
@@ -1831,6 +3268,7 @@ void MqttManager::loadSettings() {
     if (query.next()) {
         m_realtimeMode = query.value(0).toInt() == 1;
         qDebug() << "[设置] 实时模式:" << (m_realtimeMode ? "开启" : "关闭");
+        emit realtimeModeChanged();
     }
 }
 
@@ -1846,14 +3284,52 @@ void MqttManager::setRealtimeMode(bool enabled) {
     saveSettings();
     qDebug() << "[设置] 实时模式已设为:" << (enabled ? "开启" : "关闭");
     emit currentUserNameChanged();
+    emit realtimeModeChanged();
 }
 
 void MqttManager::toggleRealtimeMode() {
     setRealtimeMode(!m_realtimeMode);
 }
 
+void MqttManager::updateCurrentUserName(QString newName) {
+    newName = newName.trimmed();
+    if (newName.isEmpty()) return;
+    if (m_currentUser.userId.isEmpty()) return;
+    if (!m_db.isOpen() && !m_db.open()) return;
+
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE users SET userName = ? WHERE userId = ?");
+    q.bindValue(0, newName);
+    q.bindValue(1, m_currentUser.userId);
+    if (!q.exec()) {
+        qDebug() << "更新用户名失败:" << q.lastError().text();
+        return;
+    }
+    m_currentUser.userName = newName;
+    emit currentUserNameChanged();
+}
+
+QString MqttManager::loginConfigPath() const {
+    const QString projectPath = "D:/QT/QtProject/SmartHome_Qt_MQTT/login_config.json";
+    if (QFile::exists(projectPath)) {
+        return projectPath;
+    }
+    return QDir(QCoreApplication::applicationDirPath()).filePath("login_config.json");
+}
+
+void MqttManager::setLoggedIn(bool loggedIn) {
+    if (m_loggedIn == loggedIn) {
+        return;
+    }
+    m_loggedIn = loggedIn;
+    emit loggedInChanged();
+}
+
 MqttManager::~MqttManager()
 {
     qDebug() << "程序正在关闭，正在执行最后一次存档...";
-    saveAllDevicesToDb(); // 确保最后的电量数据不丢失
+    saveScenesEnergyToDb();
+    saveHomesEnergyToDb();
+    persistDailyTotals(QDate::currentDate().toString("yyyy-MM-dd"));
+    saveAllDevicesToDb();
 }

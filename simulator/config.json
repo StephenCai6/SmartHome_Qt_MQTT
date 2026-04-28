@@ -7,6 +7,7 @@
     },
     "user": {
         "userId": "1001",
+        "subscribeUserIds": ["1001"],
         "homes": [
             {
                 "homeId": "1001_home",

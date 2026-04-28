@@ -221,9 +221,8 @@ Rectangle {
                         id: closeMA; anchors.fill: parent
                         onClicked: {
                             if(power === 1) {
-                                myMqtt.sendDeviceControl(deviceIndex, "position", targetPos)
-
-                                curtainRoot.position = 0;
+                                myMqtt.sendDeviceControl(deviceIndex, "position", 0)
+                                curtainRoot.position = 0
                                 console.log(deviceName + " 已切换至 全关状态");
                             }
                         }

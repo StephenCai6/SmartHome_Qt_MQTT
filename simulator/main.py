@@ -15,6 +15,7 @@ class MqttSimulator:
         self.simulation_config = self.config["simulation"]
         
         self.client = None
+        self.connected = False
         self.devices = {}
         
         self.load_devices_from_db()
@@ -26,11 +27,13 @@ class MqttSimulator:
             conn = sqlite3.connect(db_path)
             cursor = conn.cursor()
             
-            cursor.execute("SELECT deviceId, alias, type, setting, sceneId FROM devices")
+            cursor.execute("SELECT deviceId, alias, type, setting, sceneId, userId FROM devices")
             rows = cursor.fetchall()
             
             for row in rows:
-                device_id, alias, dev_type, setting, scene_id = row
+                device_id, alias, dev_type, setting, scene_id, user_id = row
+                if user_id != self.user_config.get("userId"):
+                    continue
                 try:
                     if isinstance(setting, str):
                         setting = json.loads(setting.replace("b'", "").replace("'", ""))
@@ -59,9 +62,14 @@ class MqttSimulator:
                 if "currentPower" in setting:
                     setting["currentPower"] = int(setting["currentPower"])
                 
-                scene_alias = scene_id.split("_")[-1]  # 从 sceneId 提取 alias，如 bedroom
+                scene_parts = scene_id.split("_")
+                scene_alias = scene_parts[-1]  # 从 sceneId 提取 alias，如 bedroom
+                home_alias = scene_parts[1] if len(scene_parts) >= 2 else None
                 device_key = f"{scene_alias}/{device_id}"
                 self.devices[device_key] = {
+                    "user_id": user_id,
+                    "home_alias": home_alias,
+                    "scene_alias": scene_alias,
                     "device_id": device_id,
                     "alias": alias,
                     "type": dev_type,
@@ -95,12 +103,16 @@ class MqttSimulator:
             self.devices[key] = dev
     
     def connect(self):
-        self.client = mqtt.Client()
+        try:
+            self.client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2)
+        except Exception:
+            self.client = mqtt.Client()
         self.client.username_pw_set(self.mqtt_config["username"], self.mqtt_config["password"])
         
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
+        self.client.on_log = self.on_log
         
         try:
             self.client.connect(self.mqtt_config["broker"], self.mqtt_config["port"], 60)
@@ -108,65 +120,175 @@ class MqttSimulator:
         except Exception as e:
             print(f"MQTT连接失败: {e}")
     
-    def on_connect(self, client, userdata, flags, rc):
-        if rc == 0:
+    def on_connect(self, client, userdata, flags, rc, properties=None):
+        try:
+            rc_int = int(rc)
+        except Exception:
+            rc_int = int(getattr(rc, "value", 1))
+
+        if rc_int == 0:
+            self.connected = True
             print(f"✓ MQTT连接成功 - Broker: {self.mqtt_config['broker']}:{self.mqtt_config['port']}")
-            # 订阅所有设备的消息，格式：userId/homeId/sceneAlias/deviceId/控制属性
-            user_id = self.user_config["userId"]
-            for home in self.user_config.get("homes", []):
-                home_alias = home.get("homeAlias", home["homeId"])
-                for scene in home.get("scenes", []):
-                    scene_alias = scene.get("sceneAlias", scene["sceneId"])
-                    topic = f"{user_id}/{home_alias}/{scene_alias}/#"
-                    client.subscribe(topic)
-                    print(f"  订阅: {topic}")
+            # EMQX 当前 ACL 不允许订阅 +/#，因此只订阅配置中的用户 Topic
+            user_ids = self.user_config.get("subscribeUserIds") or [self.user_config["userId"]]
+            for user_id in user_ids:
+                topic = f"{user_id}/#"
+                client.subscribe(topic, qos=1)
+                print(f"  订阅: {topic}")
         else:
-            print(f"✗ MQTT连接失败 - 错误码: {rc}")
+            self.connected = False
+            print(f"✗ MQTT连接失败 - 错误码: {rc_int}")
+
+    def on_log(self, client, userdata, level, buf):
+        if level in (mqtt.MQTT_LOG_ERR, mqtt.MQTT_LOG_WARNING):
+            print(f"[MQTT] {buf}")
     
     def on_message(self, client, userdata, msg):
         try:
             topic = msg.topic
             payload = msg.payload.decode('utf-8')
-            print(f"收到 <- Topic: {topic}, Payload: {payload}")
             
             # 解析topic: userId/homeAlias/sceneAlias/deviceId/property
             parts = topic.split("/")
             if len(parts) >= 5:
+                user_id = parts[0]
                 home_alias = parts[1]
                 scene_alias = parts[2]
                 device_id = parts[3]
                 property_name = parts[4]
             else:
                 return
-                
-                # 尝试解析payload为数值
+
+            if property_name in ("status", "ack"):
+                return
+
+            print(f"收到 <- Topic: {topic}, Payload: {payload}")
+
+            def parse_value(raw: str):
+                raw = raw.strip()
+                if not raw:
+                    return raw
+                if raw.startswith("{") and raw.endswith("}"):
+                    try:
+                        return json.loads(raw)
+                    except Exception:
+                        return raw
                 try:
-                    value = int(payload)
+                    return int(raw)
                 except ValueError:
                     try:
-                        value = float(payload)
+                        return float(raw)
                     except ValueError:
-                        value = payload
-                
-                # 查找对应设备并更新状态
-                for device_key, device in self.devices.items():
-                    if device["device_id"] == device_id:
-                        device["state"][property_name] = value
-                        print(f"  更新设备状态: {device.get('alias', device_id)} -> {property_name}={value}")
-                        break
+                        return raw
+
+            device_key = f"{scene_alias}/{device_id}"
+            if device_key not in self.devices:
+                self.devices[device_key] = {
+                    "user_id": user_id,
+                    "home_alias": home_alias,
+                    "scene_alias": scene_alias,
+                    "device_id": device_id,
+                    "alias": device_id,
+                    "type": "Unknown",
+                    "scene_id": scene_alias,
+                    "state": {}
+                }
+
+            device = self.devices[device_key]
+            device["user_id"] = user_id
+            device["home_alias"] = home_alias
+            device["scene_alias"] = scene_alias
+            value = parse_value(payload)
+
+            if property_name == "meta":
+                if isinstance(value, dict):
+                    if "alias" in value:
+                        device["alias"] = str(value["alias"])
+                    if "type" in value:
+                        device["type"] = str(value["type"])
+                    if "location" in value:
+                        device["location"] = str(value["location"])
+                    if "setting" in value and isinstance(value["setting"], dict):
+                        device["state"].update(value["setting"])
+                print(f"  更新设备信息: {device.get('alias', device_id)} ({device.get('type')})")
+                ack_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/ack"
+                self.publish(ack_topic, {"ok": True, "type": "ack", "op": "meta", "ts": int(time.time())}, note="meta-ack")
+                presence_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/presence"
+                self.publish(presence_topic, {"status": "online", "ts": int(time.time())}, note="meta-presence")
+                if device.get("state"):
+                    status_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/status"
+                    self.publish(status_topic, dict(device["state"]), note="meta-status")
+                return
+
+            if property_name == "presence":
+                status = None
+                if isinstance(value, dict):
+                    status = value.get("status")
+                if status is None:
+                    status = str(value)
+                device["state"]["presence"] = status
+                print(f"  设备在线状态: {device.get('alias', device_id)} -> {status}")
+                ack_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/ack"
+                self.publish(ack_topic, {"ok": True, "type": "ack", "op": "presence", "status": status, "ts": int(time.time())}, note="presence-ack")
+                return
+
+            if isinstance(value, dict) and value.get("type") == "cmd":
+                cmd_prop = value.get("property", property_name)
+                cmd_val = value.get("value")
+                property_name = str(cmd_prop)
+                value = cmd_val
+
+            if property_name == "status" and isinstance(value, dict):
+                device["state"].update(value)
+                ack_value = dict(value)
+                status_payload = dict(value)
+            else:
+                device["state"][property_name] = value
+                ack_value = value
+                status_payload = {property_name: value}
+
+            print(f"  更新设备状态: {device.get('alias', device_id)} -> {property_name}={value}")
+
+            ack_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/ack"
+            self.publish(ack_topic, {
+                "ok": True,
+                "type": "ack",
+                "property": property_name,
+                "value": ack_value,
+                "ts": int(time.time())
+            }, note=f"{property_name}-ack")
+
+            status_topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/status"
+            self.publish(status_topic, status_payload, note=f"{property_name}-status")
         except Exception as e:
             print(f"解析消息失败: {e}")
     
-    def on_disconnect(self, client, userdata, rc):
-        print(f"⚠ MQTT断开连接 - 错误码: {rc}, 正在重连...")
+    def on_disconnect(self, client, userdata, rc, *args):
+        reason = rc
+        if args:
+            reason = args[0]
+        try:
+            rc_int = int(reason)
+        except Exception:
+            rc_int = int(getattr(reason, "value", 0))
+
+        print(f"⚠ MQTT断开连接 - 错误码: {rc_int}, 正在重连...")
+        self.connected = False
         time.sleep(5)
         self.connect()
     
-    def publish(self, topic, payload):
+    def publish(self, topic, payload, note=""):
         if self.client and self.client.is_connected():
-            result = self.client.publish(topic, json.dumps(payload))
+            result = self.client.publish(topic, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
             if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                suffix = f" [{note}]" if note else ""
+                print(f"发布 -> Topic: {topic}, Payload: {payload}{suffix}")
                 return True
+            suffix = f" [{note}]" if note else ""
+            print(f"发布失败 -> Topic: {topic}, rc={result.rc}{suffix}")
+            return False
+        suffix = f" [{note}]" if note else ""
+        print(f"发布失败 -> Topic: {topic}, 客户端未连接{suffix}")
         return False
     
     def generate_random_change(self, device_key, device):
@@ -177,8 +299,10 @@ class MqttSimulator:
         state = device["state"]
         props_config = self.simulation_config["properties"].get(dev_type, {})
         
-        # 约束：没开机的设备不模拟
-        if state.get("power") == 0:
+        # 约束：离线/未开机的设备不模拟
+        if state.get("presence") == "offline":
+            return None
+        if state.get("power", 0) == 0:
             return None
         
         changes = {}
@@ -254,33 +378,35 @@ class MqttSimulator:
         return changes if changes else None
     
     def simulate(self):
-        user_id = self.user_config["userId"]
+        if not self.connected or not self.client or not self.client.is_connected():
+            return
 
-        for home in self.user_config.get("homes", []):
-            home_alias = home.get("homeAlias", home["homeId"])
-            for scene in home.get("scenes", []):
-                scene_alias = scene.get("sceneAlias", scene["sceneId"])
+        fallback_user_id = self.user_config.get("userId")
+        fallback_home_alias = None
+        homes = self.user_config.get("homes", [])
+        if homes:
+            fallback_home_alias = homes[0].get("homeAlias", homes[0].get("homeId"))
 
-                for device_key, device in self.devices.items():
-                    if not device_key.startswith(f"{scene_alias}/"):
-                        continue
+        for device_key, device in self.devices.items():
+            device_id = device.get("device_id")
+            user_id = device.get("user_id") or fallback_user_id
+            home_alias = device.get("home_alias") or fallback_home_alias
+            scene_alias = device.get("scene_alias") or device_key.split("/")[0]
+            if not user_id or not home_alias or not scene_alias or not device_id:
+                continue
 
-                    device_id = device["device_id"]
+            changes = self.generate_random_change(device_key, device)
+            if not changes:
+                continue
 
-                    changes = self.generate_random_change(device_key, device)
+            for k, v in changes.items():
+                device["state"][k] = v
 
-                    all_changes = {}
-                    if changes:
-                        all_changes.update(changes)
-                        for k, v in changes.items():
-                            device["state"][k] = v
-
-                    if all_changes:
-                        topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/status"
-                        device_name = device.get("alias") or device.get("device_id", "未知设备")
-                        print(f"发布 -> Topic: {topic}, Payload: {all_changes}")
-                        if self.publish(topic, all_changes):
-                            print(f"  ✓ 发送成功: {device_name}")
+            topic = f"{user_id}/{home_alias}/{scene_alias}/{device_id}/status"
+            device_name = device.get("alias") or device.get("device_id", "未知设备")
+            print(f"发布 -> Topic: {topic}, Payload: {changes}")
+            if self.publish(topic, changes):
+                print(f"  ✓ 发送成功: {device_name}")
     
     def run(self):
         self.connect()
